@@ -2,10 +2,9 @@
 //!
 //! `Terminal` owns raw mode and the alternate screen while it lives, reports
 //! its size, says when input is waiting and hands over the raw bytes.
-//! `detect_appearance` asks for the background color before any of that
-//! starts. POSIX has a pty; Windows has a ConPTY console.
+//! POSIX has a pty; Windows has a ConPTY console.
 
-use crate::sequences::{appearance_from_reply, enter_sequence, exit_sequence, reply_complete, APPEARANCE_QUERY};
+use crate::sequences::{enter_sequence, exit_sequence};
 
 /// shutil.get_terminal_size's environment override and fallback, for when
 /// the terminal itself will not say.
@@ -197,47 +196,6 @@ mod backend {
         }
     }
 
-    /// Ask the terminal for its background color via OSC 11.
-    ///
-    /// "dark", "light", or None when the terminal stays quiet. Must run
-    /// before raw-mode input handling starts so the reply cannot be mistaken
-    /// for typing.
-    pub fn detect_appearance(timeout: f64) -> Option<&'static str> {
-        if !isatty(0) || !isatty(1) {
-            return None;
-        }
-        let fd = 0;
-        let saved = tcgetattr(fd)?;
-        let mut buffer: Vec<u8> = Vec::new();
-        let ok = (|| {
-            if !setraw(fd, saved) {
-                return false;
-            }
-            if write_all(1, APPEARANCE_QUERY.as_bytes()).is_err() {
-                return false;
-            }
-            let mut parts = 0;
-            while parts < 4 {
-                if !readable(fd, timeout) {
-                    break;
-                }
-                buffer.extend_from_slice(&read_fd(fd, 256));
-                if reply_complete(&buffer) {
-                    break;
-                }
-                parts += 1;
-            }
-            true
-        })();
-        unsafe {
-            libc::tcsetattr(fd, libc::TCSANOW, &saved);
-        }
-        if !ok {
-            return None;
-        }
-        appearance_from_reply(&buffer)
-    }
-
     pub fn restore_console() {}
 }
 
@@ -303,13 +261,6 @@ mod backend {
     }
 
     /// The console's own modes: captured once, restored once.
-    ///
-    /// The appearance query switches to raw input before the bar's Terminal
-    /// does, and the console stays raw from then on. Going back to line input
-    /// in between would let a key pressed in that gap start a line-mode read
-    /// in the reader thread, and only Enter would finish it. Whoever leaves
-    /// first -- the Terminal, or the process on its way out -- puts the
-    /// original modes back.
     struct Modes {
         saved: Option<(Option<u32>, Option<u32>)>,
     }
@@ -317,10 +268,6 @@ mod backend {
     fn modes() -> &'static Mutex<Modes> {
         static MODES: OnceLock<Mutex<Modes>> = OnceLock::new();
         MODES.get_or_init(|| Mutex::new(Modes { saved: None }))
-    }
-
-    fn is_console() -> bool {
-        mode(std_handle(STD_INPUT_HANDLE)).is_some() && mode(std_handle(STD_OUTPUT_HANDLE)).is_some()
     }
 
     fn raw(mouse: bool) {
@@ -566,59 +513,9 @@ mod backend {
         }
     }
 
-    /// `buffer` without the OSC reply in it, so only typed bytes remain.
-    pub fn strip_reply(buffer: &[u8]) -> Vec<u8> {
-        let find = |needle: &[u8], from: usize| buffer[from..].windows(needle.len()).position(|w| w == needle).map(|p| p + from);
-        let Some(start) = find(b"\x1b]", 0) else { return buffer.to_vec() };
-        let ends: Vec<(usize, usize)> =
-            [(find(b"\x07", start), 1), (find(b"\x1b\\", start), 2)].into_iter().filter_map(|(e, w)| e.map(|e| (e, w))).collect();
-        let Some(&(end, width)) = ends.iter().min() else {
-            return buffer[..start].to_vec(); // cut short: nothing typed after it has arrived yet
-        };
-        let mut out = buffer[..start].to_vec();
-        out.extend_from_slice(&buffer[end + width..]);
-        out
-    }
-
-    /// Ask the terminal for its background color via OSC 11.
-    ///
-    /// Keys typed meanwhile stay queued for the bar, and the console stays
-    /// in raw mode for it; see `Modes`.
-    pub fn detect_appearance(timeout: f64) -> Option<&'static str> {
-        if !isatty(0) || !isatty(1) || !is_console() {
-            return None;
-        }
-        raw(false);
-        let mut buffer: Vec<u8> = Vec::new();
-        let mut reader = reader().lock().unwrap();
-        reader.start();
-        write_out(APPEARANCE_QUERY.as_bytes());
-        let deadline = Instant::now() + Duration::from_secs_f64(timeout);
-        while Instant::now() < deadline && !reply_complete(&buffer) {
-            let left = deadline.saturating_duration_since(Instant::now()).as_secs_f64();
-            if !reader.wait(left) || reader.closed {
-                break;
-            }
-            buffer.extend_from_slice(&reader.read());
-        }
-        // Whatever is not the reply was typed: hand it back for the bar to read.
-        let mut pending = strip_reply(&buffer);
-        pending.extend_from_slice(&reader.pending);
-        reader.pending = pending;
-        appearance_from_reply(&buffer)
-    }
-
     #[cfg(test)]
     mod tests {
         use super::*;
-
-        #[test]
-        fn typed_bytes_survive_the_appearance_reply() {
-            assert_eq!(strip_reply(b"ab\x1b]11;rgb:0000/0000/0000\x07cd"), b"abcd");
-            assert_eq!(strip_reply(b"\x1b]11;rgb:ffff/ffff/ffff\x1b\\"), b"");
-            assert_eq!(strip_reply(b"x\x1b]11;rgb:00"), b"x");
-            assert_eq!(strip_reply(b"plain typing"), b"plain typing");
-        }
 
         #[test]
         fn raw_mode_turns_on_virtual_terminal_input_and_off_echo() {
@@ -634,4 +531,4 @@ mod backend {
     }
 }
 
-pub use backend::{detect_appearance, isatty, restore_console, Terminal};
+pub use backend::{isatty, restore_console, Terminal};

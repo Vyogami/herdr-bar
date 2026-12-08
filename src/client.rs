@@ -162,31 +162,32 @@ impl HerdrClient {
         pyjson::loads(&text).map_err(|_| Transport::Value)
     }
 
-    fn cli(&self, args: &[String]) -> Result<Value> {
+    fn cli_output(&self, args: &[String]) -> Result<crate::proc::Output> {
         let mut argv = vec![self.bin_path.clone()];
         argv.extend(args.iter().cloned());
-        let joined = args.join(" ");
-        let output = match crate::proc::run(&argv, self.timeout + 4.0) {
-            Ok(output) => output,
-            Err(crate::proc::RunError::Spawn(error)) if error.kind() == io::ErrorKind::NotFound => {
-                return Err(HerdrError::new("herdr binary not found (set HERDR_BIN_PATH)"));
-            }
-            Err(crate::proc::RunError::Spawn(error)) => return Err(HerdrError::os(&error)),
-            Err(crate::proc::RunError::Timeout) => return Err(HerdrError::new(format!("herdr {} timed out", joined))),
-        };
+        crate::proc::run(&argv, self.timeout + 4.0).map_err(|error| match error {
+            crate::proc::RunError::Spawn(error) if error.kind() == io::ErrorKind::NotFound =>
+                HerdrError::new("herdr binary not found (set HERDR_BIN_PATH)"),
+            crate::proc::RunError::Spawn(error) => HerdrError::os(&error),
+            crate::proc::RunError::Timeout => HerdrError::new(format!("herdr {} timed out", args.join(" "))),
+        })
+    }
+
+    fn cli(&self, args: &[String]) -> Result<Value> {
+        let output = self.cli_output(args)?;
         let out = String::from_utf8_lossy(&output.stdout);
         let out = pystr::strip(&out);
         if out.is_empty() {
             let err = String::from_utf8_lossy(&output.stderr);
             let err = pystr::strip(&err);
             if err.is_empty() {
-                return Err(HerdrError::new(format!("herdr {} produced no output", joined)));
+                return Err(HerdrError::new(format!("herdr {} produced no output", args.join(" "))));
             }
             return Err(HerdrError::new(err));
         }
         let lines = pystr::splitlines(out);
         let last = lines.last().copied().unwrap_or("");
-        pyjson::loads(last).map_err(|_| HerdrError::new(format!("herdr {} returned unparseable output", joined)))
+        pyjson::loads(last).map_err(|_| HerdrError::new(format!("herdr {} returned unparseable output", args.join(" "))))
     }
 
     pub fn unwrap(response: Value) -> Result<Map> {
@@ -348,6 +349,24 @@ impl HerdrClient {
         results
     }
 
+    /// A CLI-only command (no socket form), returning its `result`.
+    pub fn run_cli(&self, args: &[&str]) -> Result<Map> {
+        let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        HerdrClient::unwrap(self.cli(&args)?)
+    }
+
+    /// `pane run` reports admission with its exit status, not a JSON result.
+    pub fn run_pane(&self, pane: &str, command: &str) -> Result<()> {
+        let args = ["pane", "run", pane, command].map(String::from);
+        let output = self.cli_output(&args)?;
+        if output.success {
+            return Ok(());
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let message = pystr::strip(&stderr);
+        Err(HerdrError::new(if message.is_empty() { "herdr pane run failed" } else { message }))
+    }
+
     pub fn close_tab(&mut self, tab_id: &str) -> Result<()> {
         self.call("tab.close", dict(&[("tab_id", Value::str(tab_id))]), &["tab", "close", tab_id]).map(|_| ())
     }
@@ -394,6 +413,19 @@ impl HerdrClient {
             "plugin.action.invoke",
             dict(&[("plugin_id", Value::str(plugin_id)), ("action_id", Value::str(action_id))]),
             &["plugin", "action", "invoke", action_id, "--plugin", plugin_id],
+        )
+        .map(|_| ())
+    }
+
+    pub fn open_plugin_pane(&mut self, plugin_id: &str, entrypoint: &str, placement: &str) -> Result<()> {
+        self.call(
+            "plugin.pane.open",
+            dict(&[
+                ("plugin_id", Value::str(plugin_id)),
+                ("entrypoint", Value::str(entrypoint)),
+                ("placement", Value::str(placement)),
+            ]),
+            &["plugin", "pane", "open", "--plugin", plugin_id, "--entrypoint", entrypoint, "--placement", placement],
         )
         .map(|_| ())
     }
@@ -785,6 +817,7 @@ mod tests {
         assert_eq!(actions.len(), 1);
         assert_eq!(actions[0].get("title"), &Value::str("A"));
         client.invoke_action("herdr-servers", "open").unwrap();
+        client.open_plugin_pane("herdr-bar", "bar", "popup").unwrap();
         client.close_popup().unwrap();
         let seen: Vec<(Value, Value)> =
             requests.lock().unwrap().iter().map(|r| (r.get("method").clone(), r.get("params").clone())).collect();
@@ -793,6 +826,10 @@ mod tests {
             vec![
                 (Value::str("plugin.action.list"), params("{}")),
                 (Value::str("plugin.action.invoke"), params(r#"{"plugin_id": "herdr-servers", "action_id": "open"}"#)),
+                (
+                    Value::str("plugin.pane.open"),
+                    params(r#"{"plugin_id": "herdr-bar", "entrypoint": "bar", "placement": "popup"}"#),
+                ),
                 (Value::str("popup.close"), params("{}")),
             ]
         );
@@ -883,6 +920,18 @@ mod tests {
         let bin = fake_herdr(&dir, SNAPSHOT_JSON);
         let mut client = client(&dir.path().join("absent.sock"), &bin);
         assert_eq!(client.snapshot().unwrap().get("tabs"), &Value::List(Vec::new()));
+    }
+
+    #[test]
+    fn pane_run_accepts_silent_success_but_not_silent_failure() {
+        let _env = testutil::env_lock();
+        let dir = TempDir::new();
+        let socket = dir.path().join("absent.sock");
+        assert_eq!(client(&socket, "/usr/bin/true").run_pane("w1:p1", "pwd"), Ok(()));
+        assert_eq!(
+            client(&socket, "/usr/bin/false").run_pane("w1:p1", "pwd").unwrap_err().message,
+            "herdr pane run failed"
+        );
     }
 
     #[test]

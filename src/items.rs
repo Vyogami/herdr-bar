@@ -19,6 +19,8 @@ pub const KIND_PANE: &str = "pane";
 pub const KIND_TAB: &str = "tab";
 pub const KIND_SPACE: &str = "space";
 pub const KIND_ACTION: &str = "action";
+/// A past agent chat; `key` is `history:<agent>:<id>`, `detail` its folder.
+pub const KIND_HISTORY: &str = "history";
 
 /// This build's platform, as plugin manifests name it.
 pub const PLATFORM: &str = if cfg!(windows) {
@@ -60,9 +62,12 @@ pub struct Item {
     pub focused: bool,
     pub fields: Vec<String>,
     pub prepared: Vec<Prepared>,
+    #[cfg(all(test, unix))]
     pub detail_field: isize,
     /// The plugin and action ids an action row invokes.
     pub plugin_action: Option<(String, String)>,
+    /// When a chat row's session was last active.
+    pub last_used: Option<std::time::SystemTime>,
 }
 
 pub struct ItemInit {
@@ -107,6 +112,7 @@ impl Item {
                 fields.push(candidate.to_string());
             }
         }
+        #[cfg(all(test, unix))]
         let detail_field = if !init.detail.is_empty() {
             fields.iter().position(|f| *f == init.detail).map(|p| p as isize).unwrap_or(-1)
         } else {
@@ -131,10 +137,13 @@ impl Item {
             focused: init.focused,
             fields,
             prepared,
+            #[cfg(all(test, unix))]
             detail_field,
             plugin_action: None,
+            last_used: None,
         }
     }
+
 
     pub fn status_rank(&self) -> i64 {
         status_order(&self.status)

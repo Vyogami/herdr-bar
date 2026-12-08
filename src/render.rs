@@ -8,7 +8,7 @@
 
 use crate::age::format_age;
 use crate::icons;
-use crate::items::{Item, KIND_ACTION, KIND_PANE, KIND_SPACE};
+use crate::items::{Item, KIND_ACTION, KIND_SPACE};
 use crate::pyos;
 use crate::pystr;
 use crate::textutil::{display_width, pad, truncate, truncate_middle, window_positions};
@@ -21,20 +21,13 @@ pub const SCROLL_TRACK: &str = "│";
 pub const SCROLL_THUMB: &str = "┃";
 pub const SEPARATOR: &str = " │ ";
 
-pub fn status_word(status: &str) -> &'static str {
-    match status {
-        "blocked" => "needs you",
-        "working" => "working",
-        "done" => "done",
-        "idle" => "idle",
-        _ => "",
-    }
-}
+/// Cells between row columns.
+const COLUMN_GAP: isize = 2;
+/// The age text, right-aligned: `2h04m`, `3d`.
+const AGE_WIDTH: isize = 5;
 
 pub const DETAIL_SEP: &str = " — ";
 pub const MIN_DETAIL: isize = 6;
-pub const MIN_TITLE: isize = 16;
-pub const META_SHARE: f64 = 0.45;
 pub const MIN_LIST: isize = 46;
 pub const PREVIEW_MIN: isize = 28;
 pub const PREVIEW_MAX: isize = 56;
@@ -47,10 +40,17 @@ pub enum Tree {
     None,
     /// A workspace heading its group.
     Header,
+    Collapsed,
     /// A row inside a workspace, with more after it.
     Branch,
     /// The last row inside a workspace.
     Last,
+}
+
+impl Tree {
+    pub fn is_header(self) -> bool {
+        matches!(self, Self::Header | Self::Collapsed)
+    }
 }
 
 pub const TREE_BRANCH: &str = "├─ ";
@@ -182,7 +182,10 @@ fn context_label(item: &Item) -> (String, isize) {
         return (item.subtitle.clone(), 0);
     }
     if !item.subtitle.is_empty() {
-        let stripped = item.subtitle.trim_end_matches('/');
+        let stripped = item.subtitle.trim_end_matches(std::path::is_separator);
+        if stripped.is_empty() {
+            return (item.subtitle[..1].to_string(), 0);
+        }
         let base = pyos::basename(stripped);
         if !base.is_empty() {
             return (base.to_string(), pystr::len(stripped) as isize - pystr::len(base) as isize);
@@ -203,15 +206,6 @@ fn field_marks(item: &Item, row: &Row, text: &str, offset: isize) -> Vec<isize> 
     marks.iter().map(|&m| m as isize + offset).filter(|&m| offset == 0 || m >= 0).collect()
 }
 
-fn chunk(role: &'static str, text: &str, marks: &[isize]) -> Vec<Segment> {
-    if marks.is_empty() {
-        return vec![Segment::new(role, text)];
-    }
-    let length = pystr::len(text) as isize;
-    let kept: Vec<usize> = marks.iter().filter(|&&m| 0 <= m && m < length).map(|&m| m as usize).collect();
-    highlight(text, &kept, role, false)
-}
-
 pub fn agent_role(agent: Option<&str>) -> &'static str {
     let Some(agent) = agent.filter(|a| !a.is_empty()) else { return "muted" };
     match icons::agent_kind(agent).as_str() {
@@ -228,15 +222,7 @@ pub fn agent_role(agent: Option<&str>) -> &'static str {
     }
 }
 
-/// Whether metadata would repeat the title or its visible summary.
-fn duplicates_primary_text(item: &Item, label: &str) -> bool {
-    let normalized = pystr::casefold(pystr::strip(label));
-    !normalized.is_empty()
-        && (normalized == pystr::casefold(pystr::strip(&item.title))
-            || normalized == pystr::casefold(pystr::strip(&item.detail)))
-}
-
-fn status_role(status: &str) -> &'static str {
+pub fn status_role(status: &str) -> &'static str {
     match status {
         "blocked" => "blocked",
         "working" => "working",
@@ -252,134 +238,112 @@ pub fn render_row(
     row: &Row,
     width: isize,
     selected: bool,
-    show_workspace: bool,
+    list_focus: bool,
     age: Option<f64>,
 ) -> String {
-    let background = if selected { theme.selection_bg.as_str() } else { "" };
-    let marker =
-        if selected { Segment::new("accent", format!("{} ", SELECTED_BAR)) } else { Segment::new("", "  ") };
-    let glyph_role = status_role(&item.status);
-    let glyph = Segment::new(glyph_role, format!("{} ", crate::theme::status_glyph(&item.status)));
-    let logo = if theme.agent_icons { icons::logo_for(item.agent.as_deref()) } else { None };
-    let mut leading = vec![marker];
-    match row.tree {
-        Tree::Branch => leading.push(Segment::new("unknown", TREE_BRANCH)),
-        Tree::Last => leading.push(Segment::new("unknown", TREE_LAST)),
-        Tree::None | Tree::Header => {}
+    if width <= 0 {
+        return String::new();
     }
-    if let Some(logo) = logo {
-        leading.push(Segment::new(agent_role(item.agent.as_deref()), format!("{}  ", logo)));
+    if width <= 3 {
+        return pad(&theme.paint(status_role(&item.status), theme.status_glyph(&item.status)), width);
     }
-    leading.push(glyph);
-
-    let mut meta: Vec<Vec<Segment>> = Vec::new();
-    let (context, context_start) = context_label(item);
-    if show_workspace
-        && !item.workspace_label.is_empty()
-        && item.kind != KIND_SPACE
-        && pystr::lower(&item.workspace_label) != pystr::lower(&context)
-        && !duplicates_primary_text(item, &item.workspace_label)
-    {
-        let marks = field_marks(item, row, &item.workspace_label, 0);
-        meta.push(chunk("muted", &item.workspace_label, &marks));
+    let active = selected && list_focus;
+    let background = if active { theme.selection_bg.as_str() } else { "" };
+    let bar = if selected { Segment::new(if active { "accent" } else { "muted" }, SELECTED_BAR) } else { Segment::new("", " ") };
+    let mut segments = vec![bar, Segment::new(status_role(&item.status), theme.status_glyph(&item.status)), Segment::new("", " ")];
+    // Columns are fixed from the right edge, so they line up whatever a row holds.
+    let icon_width = if theme.icon_set == icons::IconSet::None { 0 } else { icons::CELL_WIDTH };
+    let age_width = if width >= 32 { icon_width + AGE_WIDTH } else { 0 };
+    let room = width - age_width - COLUMN_GAP - 3 - 19;
+    let folder_width = if room >= 10 { (room / 3).clamp(4, 20) } else { 0 };
+    let agent_width = if room >= 18 { (room / 3).clamp(4, 16) } else { 0 };
+    let mut edge = width;
+    let mut column = |text_width: isize| -> isize {
+        if text_width == 0 {
+            return edge;
+        }
+        edge -= text_width;
+        let start = edge;
+        edge -= COLUMN_GAP;
+        start
+    };
+    let age_start = column(age_width);
+    // Agent logos take the icon cell, even with icons off.
+    let agent_icon_width = if theme.agent_icons { icons::CELL_WIDTH } else { icon_width };
+    let agent_start = column(if agent_width > 0 { agent_icon_width + agent_width } else { 0 });
+    let folder_start = column(if folder_width > 0 { icon_width + folder_width } else { 0 });
+    let title_end = edge;
+    let branch = match row.tree {
+        Tree::Branch => TREE_BRANCH,
+        Tree::Last => TREE_LAST,
+        Tree::Collapsed => "▸ ",
+        _ => "",
+    };
+    if title_end >= 6 {
+        segments.push(Segment::new("unknown", branch));
     }
-    if !context.is_empty() && !duplicates_primary_text(item, &context) {
-        let marks = field_marks(item, row, &item.subtitle, -context_start);
-        meta.push(chunk("muted", &context, &marks));
-    }
-    let agent = item.agent.as_deref().unwrap_or("");
-    let agent_name = item.agent_name.as_deref().unwrap_or("");
-    if !agent.is_empty() && (!agent_name.is_empty() || logo.is_none()) {
-        let (label, marks) = if !agent_name.is_empty() {
-            (format!("@{}", agent_name), field_marks(item, row, agent_name, 1))
-        } else {
-            (agent.to_string(), field_marks(item, row, agent, 0))
-        };
-        meta.push(chunk(agent_role(Some(agent)), &label, &marks));
-    }
-    if item.focused {
-        meta.push(vec![Segment::new("accent", "current")]);
-    }
-    if let Some(age) = age {
-        meta.push(vec![Segment::new("muted", format_age(age))]);
-    }
-    let word = status_word(&item.status);
-    if !word.is_empty() {
-        let marks = field_marks(item, row, word, 0);
-        meta.push(chunk(glyph_role, word, &marks));
-    }
-    if item.kind == KIND_SPACE && row.tree != Tree::Header {
-        meta.push(chunk("muted", "space", &field_marks(item, row, "space", 0)));
-    } else if item.kind == KIND_PANE {
-        meta.push(chunk("muted", "pane", &field_marks(item, row, "pane", 0)));
-    } else if item.kind == KIND_ACTION {
-        meta.push(chunk("muted", "action", &field_marks(item, row, "action", 0)));
-    }
-
-    let fixed = plain_width(&leading);
-    let available = (width - fixed).max(0);
-    let meta_budget = MIN_TITLE.max((available as f64 * META_SHARE) as isize);
-    while !meta.is_empty() && (meta_width(&meta) > meta_budget || available - meta_width(&meta) - 2 < MIN_TITLE) {
-        meta.remove(0);
-    }
-    let meta_w = if meta.is_empty() { 0 } else { meta_width(&meta) };
-    let title_width = (available - if meta_w > 0 { meta_w + 2 } else { 0 }).max(1);
-
-    let (title_text, positions, _) = window_positions(&item.title, title_width, &row.positions);
-    let title_role = if item.status == "working" { "working" } else { "text" };
-    let mut title_segments = highlight(&title_text, &positions, title_role, selected || row.tree == Tree::Header);
-
-    let mut used = plain_width(&title_segments);
-    if !item.detail.is_empty() {
-        let room = title_width - used - display_width(DETAIL_SEP) as isize;
-        if room >= MIN_DETAIL {
-            let empty = Vec::new();
-            let detail_marks = if item.detail_field >= 0 {
-                row.field_positions.get(&(item.detail_field as usize)).unwrap_or(&empty)
-            } else {
-                &empty
-            };
-            let (detail_text, marks, _) = window_positions(&item.detail, room, detail_marks);
-            title_segments.push(Segment::new("unknown", DETAIL_SEP));
-            title_segments.extend(highlight(&detail_text, &marks, "muted", false));
-            used = plain_width(&title_segments);
+    let role = if row.tree.is_header() { Some(icons::Role::Workspace) } else { icons::role_for_kind(item.kind) };
+    if let Some(cell) = role.map(|r| icons::cell(theme.icon_set, r)).filter(|c| !c.is_empty()) {
+        if title_end - plain_width(&segments) >= icons::CELL_WIDTH + 6 {
+            segments.push(Segment::new("unknown", cell));
         }
     }
-    let gap = if meta_w > 0 { (available - used - meta_w).max(1) } else { available - used };
-    let mut segments = leading;
-    segments.extend(title_segments);
-    if meta_w > 0 {
-        segments.push(Segment::new("", " ".repeat(gap.max(0) as usize)));
-        segments.extend(join_meta(meta));
-    } else {
-        segments.push(Segment::new("", " ".repeat(gap.max(0) as usize)));
-    }
+    let title = item.title.strip_suffix(" - GitHub Copilot")
+        .or_else(|| item.title.strip_suffix(" - GitHub"))
+        .filter(|title| !title.is_empty()).unwrap_or(&item.title);
+    let marks: Vec<usize> = row.positions.iter().copied().filter(|&p| p < pystr::len(title)).collect();
+    let (title, marks, _) = window_positions(title, title_end - plain_width(&segments), &marks);
+    let title_role = if active { "accent" } else if row.tree.is_header() { "muted" } else { "text" };
+    segments.extend(highlight(&title, &marks, title_role, active || row.tree.is_header()));
 
-    let body = segments_to_text(theme, &segments, background);
-    let trailing = (width - plain_width(&segments)).max(0) as usize;
-    if !background.is_empty() {
-        format!("{}{}{}{}", background, body, " ".repeat(trailing), RESET)
-    } else {
-        format!("{}{}", body, " ".repeat(trailing))
-    }
-}
-
-fn join_meta(meta: Vec<Vec<Segment>>) -> Vec<Segment> {
-    let mut out = Vec::new();
-    for (index, chunk) in meta.into_iter().enumerate() {
-        if index > 0 {
-            out.push(Segment::new("unknown", " · "));
+    if folder_width > 0 {
+        let (folder, start) = context_label(item);
+        if !folder.is_empty() {
+            start_column(&mut segments, folder_start, icons::cell(theme.icon_set, icons::Role::Folder));
+            let marks = field_marks(item, row, &item.subtitle, -start);
+            segments.extend(column_text("muted", &folder, folder_width, &marks));
         }
-        out.extend(chunk);
     }
-    out
+    if let Some(agent) = item.agent.as_deref().filter(|a| agent_width > 0 && !a.is_empty()) {
+        let role = agent_role(Some(agent));
+        let logo = if theme.agent_icons { icons::logo_for(Some(agent)) } else { None };
+        let icon = logo.map(|logo| format!("{logo} ")).unwrap_or_else(|| icons::agent_cell(theme.icon_set, agent).into());
+        start_column(&mut segments, agent_start, "");
+        segments.push(Segment::new(if logo.is_some() { role } else { "unknown" }, icon));
+        let text_start = agent_start + agent_icon_width;
+        segments.push(Segment::new("", " ".repeat((text_start - plain_width(&segments)).max(0) as usize)));
+        let room = text_start + agent_width - plain_width(&segments);
+        match item.agent_name.as_deref().filter(|name| !name.is_empty()) {
+            Some(name) => segments.extend(column_text(role, &format!("@{name}"), room, &field_marks(item, row, name, 1))),
+            None if logo.is_none() => segments.extend(column_text(role, &capitalize(agent), room, &field_marks(item, row, agent, 0))),
+            None => {}
+        }
+    }
+    let label = match (item.last_used, age) {
+        (Some(used), _) => crate::history::ago(used, std::time::SystemTime::now()),
+        (None, Some(age)) => format_age(age),
+        _ => String::new(),
+    };
+    if age_width > 0 && !label.is_empty() {
+        start_column(&mut segments, age_start, icons::cell(theme.icon_set, icons::Role::Clock));
+        let label = truncate(&label, AGE_WIDTH);
+        segments.push(Segment::new("muted", format!("{label:>w$}", w = AGE_WIDTH as usize)));
+    }
+
+    finish_row(theme, &segments, width, background)
 }
 
-fn meta_width(meta: &[Vec<Segment>]) -> isize {
-    if meta.is_empty() {
-        return 0;
-    }
-    meta.iter().map(|chunk| plain_width(chunk)).sum::<isize>() + 3 * (meta.len() as isize - 1)
+/// Pad to a column's start, then draw its icon cell.
+fn start_column(segments: &mut Vec<Segment>, start: isize, icon: &str) {
+    let gap = start - plain_width(segments);
+    segments.push(Segment::new("", " ".repeat(gap.max(0) as usize)));
+    segments.push(Segment::new("unknown", icon));
+}
+
+fn column_text(role: &'static str, text: &str, width: isize, marks: &[isize]) -> Vec<Segment> {
+    let marks: Vec<usize> = marks.iter().filter(|&&m| 0 <= m && m < pystr::len(text) as isize).map(|&m| m as usize).collect();
+    let (text, marks, _) = window_positions(text, width, &marks);
+    highlight(&text, &marks, role, false)
 }
 
 fn slice(text: &str, start: usize, stop: usize) -> String {
@@ -395,19 +359,53 @@ pub fn render_input(
     chip: &str,
     prompt_text: &str,
 ) -> String {
+    render_prompt(theme, query, cursor, width, placeholder, chip, (prompt_text, true))
+}
+
+pub fn render_search_input(
+    theme: &Theme,
+    query: &str,
+    cursor: usize,
+    width: isize,
+    placeholder: &str,
+    chip: &str,
+    focused: bool,
+) -> String {
+    render_prompt(theme, query, cursor, width, placeholder, chip, (PROMPT, focused))
+}
+
+fn render_prompt(
+    theme: &Theme,
+    query: &str,
+    cursor: usize,
+    width: isize,
+    placeholder: &str,
+    chip: &str,
+    (prompt_text, focused): (&str, bool),
+) -> String {
     let mut chip_text = String::new();
     let mut chip_width = 0;
     let prompt_width = display_width(prompt_text) as isize + 1;
-    if !chip.is_empty() && width > display_width(chip) as isize + prompt_width + 24 {
+    let field_needed = if query.is_empty() { display_width(placeholder) + 2 } else { display_width(query) + 1 };
+    if !chip.is_empty() && width >= (display_width(chip) + field_needed) as isize + prompt_width + 2 {
         chip_text = format!(" {} ", chip);
         chip_width = display_width(&chip_text) as isize;
     }
     let field_width = (width - prompt_width - chip_width).max(1);
-    let prompt = segments_to_text(theme, &[Segment::bold("accent", format!("{} ", prompt_text), true)], "");
+    let role = if focused { "accent" } else { "muted" };
+    let prompt = theme.paint_bold(role, &format!("{prompt_text} "), focused);
 
     let mut rendered;
     let used;
-    if !query.is_empty() {
+    if !focused {
+        let text = if query.is_empty() {
+            format!(" {}", truncate(placeholder, (field_width - 2).max(0)))
+        } else {
+            truncate(query, field_width)
+        };
+        used = prompt_width + display_width(&text) as isize;
+        rendered = format!("{prompt}{}", theme.paint(if query.is_empty() { "muted" } else { "text" }, &text));
+    } else if !query.is_empty() {
         let visible = truncate(query, field_width);
         let length = pystr::len(&visible);
         let cursor_index = cursor.min(length);
@@ -434,71 +432,122 @@ pub fn render_input(
     if !chip_text.is_empty() {
         let padding = (width - used - display_width(&chip_text) as isize).max(1);
         rendered.push_str(&" ".repeat(padding as usize));
-        rendered.push_str(&highlighted_label(theme, &chip_text));
+        rendered.push_str(&theme.paint_bold(role, &chip_text, focused));
     }
     rendered
 }
 
-pub fn render_rule(theme: &Theme, width: isize) -> String {
-    segments_to_text(theme, &[Segment::new("unknown", "─".repeat(width.max(0) as usize))], "")
+pub fn render_rule(theme: &Theme, width: isize, role: &str) -> String {
+    theme.paint(role, &"─".repeat(width.max(0) as usize))
 }
 
 pub fn render_footer(theme: &Theme, width: isize, hints: &[(&str, &str)], counter: &str) -> String {
+    footer(theme, width, hints, counter, None)
+}
+
+pub fn render_mode_footer(theme: &Theme, width: isize, hints: &[(&str, &str)], counter: &str, list_focus: bool) -> String {
+    let mode = if list_focus { ("[LIST]", ("/", "search")) } else { ("[SEARCH]", ("↓", "list")) };
+    footer(theme, width, hints, counter, Some(mode))
+}
+
+fn footer(theme: &Theme, width: isize, hints: &[(&str, &str)], counter: &str, mode: Option<(&str, (&str, &str))>) -> String {
+    let badge = truncate(mode.map_or("", |(badge, _)| badge), width);
+    let mut used = display_width(&badge) as isize;
+    let counter = truncate(counter, (width - used - if used == 0 { 0 } else { 2 }).max(0));
+    let counter_width = display_width(&counter) as isize;
     let mut segments: Vec<Segment> = Vec::new();
-    for (index, (key, label)) in hints.iter().enumerate() {
-        if index > 0 {
+    if !badge.is_empty() {
+        segments.push(Segment::bold("accent", badge, true));
+    }
+    for (key, label) in mode.iter().map(|(_, hint)| hint).chain(hints) {
+        let gap = if segments.is_empty() { 0 } else { 2 };
+        let label_width = if label.is_empty() { 0 } else { 1 + display_width(label) as isize };
+        // An icon that only repeats the key (`?`) adds nothing.
+        let icon = icons::hint_role(key, label).map(|r| icons::cell(theme.icon_set, r)).filter(|i| i.trim_end() != *key).unwrap_or("");
+        let mut needed = gap + display_width(key) as isize + label_width;
+        let icon = if used + needed + icons::CELL_WIDTH + counter_width + 2 <= width { icon } else { "" };
+        needed += display_width(icon) as isize;
+        if used + needed + counter_width + 2 > width {
+            continue;
+        }
+        if gap != 0 {
             segments.push(Segment::new("unknown", "  "));
+        }
+        if !icon.is_empty() {
+            segments.push(Segment::new("unknown", icon));
         }
         segments.push(Segment::new("muted", *key));
         if !label.is_empty() {
             segments.push(Segment::new("unknown", format!(" {}", label)));
         }
+        used += needed;
     }
-    let mut used = plain_width(&segments);
-    let counter_width = display_width(counter) as isize;
-    while !segments.is_empty() && used + counter_width + 2 > width {
-        segments.pop();
-        while let Some(last) = segments.last() {
-            if last.role == "unknown" && pystr::strip(&last.text).is_empty() {
-                segments.pop();
-            } else {
-                break;
-            }
-        }
-        used = plain_width(&segments);
-    }
-    let padding = (width - used - counter_width).max(1);
+    let padding = (width - used - counter_width).max(0);
     segments.push(Segment::new("", " ".repeat(padding as usize)));
     segments.push(Segment::new("unknown", counter));
     segments_to_text(theme, &segments, "")
 }
 
-/// The armed close: what is about to go, and the keys that answer.
-pub fn render_confirm(theme: &Theme, width: isize, title: &str, agents: usize) -> String {
-    let mut keys = "⏎ close · esc keep";
-    let detail = if agents > 1 { format!(" and {} agents", agents) } else { String::new() };
-    let room = 6.max(width - display_width(keys) as isize - display_width(&detail) as isize - 12);
+/// The armed confirmation: what is about to go, and the keys that answer.
+pub fn render_confirm(theme: &Theme, width: isize, key: &str, action: &str, name: &str, detail: &str) -> String {
+    let full_keys = format!("⏎ {key} · esc keep");
+    let mut keys = full_keys.as_str();
+    let room = 6.max(width - display_width(keys) as isize - display_width(detail) as isize - display_width(action) as isize - 7);
     let mut segments = vec![
-        Segment::bold("blocked", "close ", true),
-        Segment::bold("text", format!("“{}”", truncate(title, room)), true),
-        Segment::new("blocked", format!("{}?", detail)),
+        Segment::bold("blocked", format!("{action} "), true),
+        Segment::bold("text", format!("“{}”", truncate(name, room)), true),
+        Segment::new("blocked", format!("{detail}?")),
     ];
     let mut used = plain_width(&segments);
     if used + display_width(keys) as isize + 1 > width {
         keys = "⏎/esc";
     }
     if used + display_width(keys) as isize + 1 > width {
-        let text = truncate(&format!("close “{}”?", title), (width - display_width(keys) as isize - 1).max(0));
+        let text = truncate(&format!("{action} “{name}”?"), (width - display_width(keys) as isize - 1).max(0));
         segments = vec![Segment::bold("blocked", text, true)];
         used = plain_width(&segments);
     }
     let padding = (width - used - display_width(keys) as isize).max(1);
     if used + padding + display_width(keys) as isize > width {
-        return segments_to_text(theme, &[Segment::bold("blocked", truncate("close?", width), true)], "");
+        return segments_to_text(theme, &[Segment::bold("blocked", truncate(&format!("{key}?"), width), true)], "");
     }
     segments.push(Segment::new("", " ".repeat(padding as usize)));
     segments.push(Segment::new("muted", keys));
     segments_to_text(theme, &segments, "")
+}
+
+/// Cut the segments' plain text to `width` columns, before any color goes on.
+pub fn fit(segments: &mut Vec<Segment>, width: isize) {
+    let mut left = width.max(0);
+    let mut keep = 0;
+    for segment in segments.iter_mut() {
+        if left <= 0 {
+            break;
+        }
+        let used = display_width(&segment.text) as isize;
+        if used > left {
+            segment.text = truncate(&segment.text, left);
+        }
+        left -= used.min(left);
+        keep += 1;
+    }
+    segments.truncate(keep);
+}
+
+/// A picker row laid out like a bar row: selection bar, `dot` in the status
+/// column, a space, then `body`, cut and padded to `width`.
+pub fn picker_row(theme: &Theme, width: isize, selected: bool, dot: Segment, body: Vec<Segment>) -> String {
+    let mut segments = vec![Segment::new("accent", if selected { SELECTED_BAR } else { " " }), dot, Segment::new("", " ")];
+    segments.extend(body);
+    fit(&mut segments, width);
+    finish_row(theme, &segments, width, if selected { theme.selection_bg.as_str() } else { "" })
+}
+
+/// Paint a row and pad it to `width`, on `background` when there is one.
+fn finish_row(theme: &Theme, segments: &[Segment], width: isize, background: &str) -> String {
+    let body = segments_to_text(theme, segments, background);
+    let trailing = " ".repeat((width - plain_width(segments)).max(0) as usize);
+    if background.is_empty() { format!("{body}{trailing}") } else { format!("{background}{body}{trailing}{RESET}") }
 }
 
 pub fn render_empty_state(theme: &Theme, width: isize, query: &str, has_items: bool, filter_name: &str) -> Vec<String> {
@@ -513,7 +562,7 @@ pub fn render_empty_state(theme: &Theme, width: isize, query: &str, has_items: b
     } else if !query.is_empty() {
         headline = "no matches".into();
         detail = format!("for “{}”", truncate(query, 6.max(width - 12)));
-        hint = "^u clears the query".into();
+        hint = "Esc clears".into();
     } else if !filter_name.is_empty() {
         headline = format!("nothing in {} filter", filter_name);
         highlighted_filter = filter_name;
@@ -522,7 +571,7 @@ pub fn render_empty_state(theme: &Theme, width: isize, query: &str, has_items: b
     } else {
         headline = "no matches".into();
         detail = String::new();
-        hint = String::new();
+        hint = "Esc clears".into();
     }
     let mut lines = Vec::new();
     let rows: [(&str, &'static str, bool, &str); 3] =
@@ -660,6 +709,11 @@ pub fn scrollbar_column(total: isize, visible: isize, offset: isize, height: isi
     marks
 }
 
+pub(crate) fn capitalize(word: &str) -> String {
+    let mut chars = word.chars();
+    chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -754,11 +808,17 @@ mod tests {
     fn top_bar_highlights_the_active_filter() {
         let accent = theme().fg("accent").to_string();
         let all = render_input(&theme(), "", 0, 108, PLACEHOLDER, "everything", PROMPT);
-        let agents = render_input(&theme(), "", 0, 108, PLACEHOLDER, "@ agents", PROMPT);
+        let agents = render_input(&theme(), "", 0, 108, PLACEHOLDER, "agents", PROMPT);
         assert!(all.contains(&format!("{} everything ", accent)));
-        assert!(strip_ansi(&all).contains("everything"));
-        assert!(agents.contains(&format!("{} @ agents ", accent)));
-        assert!(strip_ansi(&agents).contains("@ agents"));
+        assert!(agents.contains(&format!("{} agents ", accent)));
+    }
+
+    #[test]
+    fn filter_name_only_uses_space_left_by_the_placeholder() {
+        let narrow = strip_ansi(&render_input(&theme(), "", 0, 34, PLACEHOLDER, "everything", PROMPT));
+        assert!(narrow.contains(PLACEHOLDER) && !narrow.contains("everything"));
+        let wide = strip_ansi(&render_input(&theme(), "", 0, 46, PLACEHOLDER, "everything", PROMPT));
+        assert!(wide.contains(PLACEHOLDER) && wide.ends_with("everything "));
     }
 
     #[test]
@@ -821,14 +881,6 @@ mod tests {
     }
 
     #[test]
-    fn a_summary_match_is_highlighted_where_the_summary_is_drawn() {
-        let item = items().into_iter().find(|i| !i.detail.is_empty()).unwrap();
-        let first = item.detail.split_whitespace().next().unwrap().to_string();
-        let r = matched_row(&item, &first);
-        assert!(draw(&theme(), &item, &r, 120, false, None).contains("\x1b[4m"));
-    }
-
-    #[test]
     fn a_meta_match_is_highlighted_and_the_row_keeps_its_width() {
         let theme = theme();
         let item = items().into_iter().find(|i| i.agent_name.as_deref().is_some_and(|n| !n.is_empty())).unwrap();
@@ -853,24 +905,6 @@ mod tests {
     }
 
     #[test]
-    fn the_summary_follows_the_tab_name_when_there_is_room() {
-        let item = items().into_iter().find(|i| !i.detail.is_empty()).unwrap();
-        let plain = strip_ansi(&draw(&theme(), &item, &row(&[]), 120, false, None));
-        assert!(plain.contains(&format!("{} — {}", item.title, item.detail)));
-    }
-
-    #[test]
-    fn a_narrow_row_drops_the_summary_and_keeps_its_width() {
-        let theme = theme();
-        let item = items().into_iter().find(|i| !i.detail.is_empty()).unwrap();
-        for width in (20..120).step_by(3) {
-            assert_eq!(visible_width(&draw(&theme, &item, &row(&[]), width, false, None)) as isize, width, "width {}", width);
-        }
-        let narrow = strip_ansi(&draw(&theme, &item, &row(&[]), 34, false, None));
-        assert!(!narrow.contains(&item.detail));
-    }
-
-    #[test]
     fn running_time_joins_the_meta_without_overflowing() {
         let theme = theme();
         let item = items().remove(0);
@@ -881,24 +915,33 @@ mod tests {
     }
 
     #[test]
-    fn context_is_not_repeated_when_the_summary_already_shows_it() {
-        let mut item = items().into_iter().find(|i| !i.detail.is_empty()).unwrap();
-        item.detail = "pacebeats".into();
+    fn rows_show_the_folder_and_trim_branding_without_changing_the_preview() {
+        let mut item = items().remove(0);
+        item.title = "Retry - part 2 - GitHub".into();
+        item.detail = "Long task summary".into();
         item.subtitle = "/Users/dev/workspace/pacebeats".into();
-        item.workspace_label = "pacebeats".into();
-        let plain = strip_ansi(&draw(&theme(), &item, &row(&[]), 120, false, None));
-        assert_eq!(plain.matches("pacebeats").count(), 1);
+        let plain = strip_ansi(&draw(&theme(), &item, &row(&[17]), 100, false, None));
+        assert!(plain.contains("Retry - part 2 ") && plain.contains("  pacebeats"));
+        for hidden in ["GitHub", "/Users", &item.detail] {
+            assert!(!plain.contains(hidden));
+        }
+        let preview = strip_ansi(&render_preview(&theme(), Some(&item), &[], 80, 5, false).join("\n"));
+        assert!(preview.contains(&item.title) && preview.contains(&item.subtitle) && preview.contains(&item.detail));
     }
 
     #[test]
-    fn context_is_not_repeated_when_it_is_the_title() {
+    fn columns_align_even_when_a_row_lacks_an_agent() {
         let mut item = items().into_iter().find(|i| i.agent.as_deref() == Some("codex")).unwrap();
-        item.title = "erestor".into();
-        item.detail = String::new();
+        item.title = "日本語".into();
         item.subtitle = "/Users/dev/workspace/erestor".into();
-        item.workspace_label = "erestor".into();
-        let plain = strip_ansi(&draw(&theme(), &item, &row(&[]), 120, false, None));
-        assert_eq!(plain.matches("erestor").count(), 1);
+        item.status = "working".into();
+        let agent = strip_ansi(&draw(&theme(), &item, &row(&[]), 80, false, Some(30.0)));
+        item.title = "A much longer title".into();
+        item.agent = None;
+        let tab = strip_ansi(&draw(&theme(), &item, &row(&[]), 80, false, Some(30.0)));
+        for column in ["erestor", "30s"] {
+            assert_eq!(display_width(agent.split_once(column).unwrap().0), display_width(tab.split_once(column).unwrap().0));
+        }
     }
 
     #[test]
@@ -913,7 +956,7 @@ mod tests {
         for (agent, role) in expected {
             item.agent = Some(agent.into());
             let rendered = draw(&theme, &item, &row(&[]), 120, false, None);
-            assert!(rendered.contains(&format!("{}{}", theme.fg(role), agent)), "{}", agent);
+            assert!(rendered.contains(&format!("{}{}", theme.fg(role), capitalize(agent))), "{}", agent);
         }
         let colors: std::collections::HashSet<&str> = expected.iter().map(|(_, role)| theme.fg(role)).collect();
         assert_eq!(colors.len(), expected.len());
@@ -935,9 +978,18 @@ mod tests {
     }
 
     #[test]
-    fn working_rows_show_a_steady_glyph() {
-        let item = items().into_iter().find(|i| i.status == "working").unwrap();
-        assert!(strip_ansi(&draw(&theme(), &item, &row(&[]), 60, false, None)).contains("◐ "));
+    fn only_status_glyphs_take_the_status_color() {
+        let theme = theme();
+        let mut item = items().remove(0);
+        for (status, glyph) in [("working", "●"), ("blocked", "●"), ("done", "●"), ("idle", "○")] {
+            item.status = status.into();
+            let rendered = draw(&theme, &item, &row(&[]), 80, false, None);
+            assert!(rendered.contains(&format!("{}{glyph}{RESET}", theme.fg(status))));
+            assert_eq!(rendered.matches(theme.fg(status)).count(), 1);
+            let plain = strip_ansi(&rendered);
+            assert!(plain.trim_start_matches(['▌', ' ']).starts_with(glyph), "{plain:?}");
+            assert!(!plain.contains("working") && !plain.contains("needs you"), "{plain:?}");
+        }
     }
 
     // -- WidgetTest ---------------------------------------------------------
@@ -968,20 +1020,21 @@ mod tests {
     }
 
     #[test]
-    fn confirmation_fits_every_width() {
-        let widths: Vec<isize> = (1..20).chain([24, 40, 60, 80, 120]).collect();
-        for width in widths {
-            for agents in [1, 3] {
-                let r = render_confirm(&theme(), width, "library depth battery", agents);
-                assert!(visible_width(&r) as isize <= width, "width {}", width);
-            }
-        }
+    fn narrow_footer_fits_short_prefixes_without_stranding_a_key() {
+        let hints = [(":", "a long filter"), ("+", "new")];
+        let footer = strip_ansi(&render_footer(&theme(), 10, &hints, "12"));
+        assert_eq!(footer, "+ new   12");
     }
 
     #[test]
-    fn confirmation_warns_when_more_than_one_agent_goes() {
-        assert!(render_confirm(&theme(), 80, "server", 3).contains("3 agents"));
-        assert!(!render_confirm(&theme(), 80, "server", 1).contains("agents"));
+    fn confirmation_fits_every_width() {
+        let widths: Vec<isize> = (1..20).chain([24, 40, 60, 80, 120]).collect();
+        for width in widths {
+            for detail in ["", " and 3 agents"] {
+                let r = render_confirm(&theme(), width, "close", "close", "library depth battery", detail);
+                assert!(visible_width(&r) as isize <= width, "width {}", width);
+            }
+        }
     }
 
     #[test]

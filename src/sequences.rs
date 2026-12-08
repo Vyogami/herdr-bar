@@ -8,6 +8,8 @@ pub const WRAP_OFF: &str = "\x1b[?7l";
 pub const WRAP_ON: &str = "\x1b[?7h";
 pub const PASTE_ON: &str = "\x1b[?2004h";
 pub const PASTE_OFF: &str = "\x1b[?2004l";
+const KEYBOARD_PUSH: &str = "\x1b[>1u";
+const KEYBOARD_POP: &str = "\x1b[<u";
 pub const MOUSE_ON: &str = "\x1b[?1000h\x1b[?1006h";
 pub const MOUSE_OFF: &str = "\x1b[?1006l\x1b[?1000l";
 
@@ -15,7 +17,7 @@ pub const MOUSE_OFF: &str = "\x1b[?1006l\x1b[?1000l";
 pub const APPEARANCE_QUERY: &str = "\x1b]11;?\x07";
 
 pub fn enter_sequence(mouse: bool) -> String {
-    let mut sequence = format!("{}{}{}{}", ALT_SCREEN_ON, CURSOR_HIDE, WRAP_OFF, PASTE_ON);
+    let mut sequence = format!("{ALT_SCREEN_ON}{KEYBOARD_PUSH}{CURSOR_HIDE}{WRAP_OFF}{PASTE_ON}");
     if mouse {
         sequence.push_str(MOUSE_ON);
     }
@@ -23,7 +25,7 @@ pub fn enter_sequence(mouse: bool) -> String {
 }
 
 pub fn exit_sequence(mouse: bool) -> String {
-    let sequence = format!("{}{}{}{}\x1b[0m", PASTE_OFF, WRAP_ON, CURSOR_SHOW, ALT_SCREEN_OFF);
+    let sequence = format!("{PASTE_OFF}{WRAP_ON}{CURSOR_SHOW}{KEYBOARD_POP}{ALT_SCREEN_OFF}\x1b[0m");
     if mouse {
         format!("{}{}", MOUSE_OFF, sequence)
     } else {
@@ -32,6 +34,7 @@ pub fn exit_sequence(mouse: bool) -> String {
 }
 
 /// Whether an OSC reply has been terminated, by BEL or by ST.
+#[cfg(all(test, unix))]
 pub fn reply_complete(buffer: &[u8]) -> bool {
     buffer.contains(&0x07) || buffer.windows(2).any(|w| w == b"\x1b\\")
 }

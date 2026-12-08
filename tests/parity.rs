@@ -82,6 +82,32 @@ fn transcript_text(result: &Result<Value, String>) -> String {
 }
 
 #[test]
+fn first_frame_precedes_the_terminal_color_query() {
+    let spec = load(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/parity/scenarios.json"));
+    let scenario = spec.get("scenarios").list_or_empty().iter()
+        .find(|s| s.get("name").as_str() == Some("bar-open-cancel")).unwrap();
+    let machine = machine::Machine::new(spec.get("machine"), scenario);
+    let mut session = machine::Session::spawn(machine.command(&[]), 104, 22);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let query = loop {
+        if let Some(query) = machine::find(&session.output, b"\x1b]11;?") {
+            break query;
+        }
+        assert!(std::time::Instant::now() < deadline && session.pump(0.1), "terminal color query not sent");
+    };
+    assert!(machine::find(&session.output[..query], b"retry queue backoff").is_some());
+    let alternate = machine::find(&session.output, b"\x1b[?1049h").expect("enter alternate screen");
+    let keyboard = machine::find(&session.output, b"\x1b[>1u").expect("request Kitty disambiguation");
+    assert!(alternate < keyboard && keyboard < query);
+    session.send(b"\x1b[27u\x1b[27u");
+    assert!(session.wait_reaped(5.0));
+    session.drain(0.01);
+    let keyboard = machine::find(&session.output, b"\x1b[<u").expect("restore keyboard protocol");
+    let alternate = machine::find(&session.output, b"\x1b[?1049l").expect("leave alternate screen");
+    assert!(keyboard < alternate);
+}
+
+#[test]
 fn parity() {
     let spec = load(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/parity/scenarios.json"));
     let machine = spec.get("machine").clone();

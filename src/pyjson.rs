@@ -257,6 +257,11 @@ pub fn loads_bytes(data: &[u8]) -> Result<Value, ParseError> {
     loads(text)
 }
 
+/// A JSON file's value; None when it is missing, unreadable or not JSON.
+pub fn read_file(path: &std::path::Path) -> Option<Value> {
+    loads_bytes(&std::fs::read(path).ok()?).ok()
+}
+
 impl<'a> Parser<'a> {
     fn skip_ws(&mut self) {
         while self.at < self.chars.len() && matches!(self.chars[self.at], b' ' | b'\t' | b'\n' | b'\r') {

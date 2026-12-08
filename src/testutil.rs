@@ -3,7 +3,6 @@
 //! The fixture data in `tests/data/fixtures.json` is the session the Python
 //! release's own tests used (their `tests/fixtures.py`), exported once so the
 //! Rust tests check the same rows.
-#![allow(dead_code)]
 
 use crate::pyjson::{self, Value};
 use std::ffi::{OsStr, OsString};

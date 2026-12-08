@@ -1,9 +1,7 @@
 //! Decode terminal input bytes into key, text, paste and mouse events.
 //!
-//! Herdr writes ordinary xterm-style sequences into the popup's pty, so this
-//! is a standard CSI parser plus incremental UTF-8 decoding. A lone ESC is
-//! ambiguous until the next byte arrives; `flush()` resolves it after the
-//! caller's timeout.
+//! Decode legacy and enhanced keyboard input in the popup PTY. A lone ESC is
+//! ambiguous until the next byte arrives; `flush()` resolves it after the timeout.
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
@@ -78,6 +76,7 @@ fn modifier_prefix(modifier: u128) -> &'static str {
 pub struct KeyDecoder {
     buffer: Vec<u8>,
     paste: Option<Vec<u8>>,
+    appearance: Option<&'static str>,
 }
 
 impl KeyDecoder {
@@ -103,6 +102,10 @@ impl KeyDecoder {
 
     pub fn pending_escape(&self) -> bool {
         self.buffer == b"\x1b"
+    }
+
+    pub fn take_appearance(&mut self) -> Option<&'static str> {
+        self.appearance.take()
     }
 
     /// Resolve a dangling ESC once the caller decides it stands alone.
@@ -178,10 +181,21 @@ impl KeyDecoder {
         if params.starts_with('<') && (final_byte == b'M' || final_byte == b'm') {
             return (length, mouse_event(&params[1..], final_byte));
         }
+        if final_byte == b'u' {
+            let mut fields = params.split(';');
+            let code = fields.next().unwrap_or("").split(':').next().unwrap_or("");
+            let mods = fields.next().unwrap_or("1");
+            let (modifier, kind) = mods.split_once(':').unwrap_or((mods, "1"));
+            let event = if matches!(kind, "1" | "2") { enhanced_key(code, modifier) } else { None };
+            return (length, event);
+        }
         if final_byte == b'~' {
             if params == "200" {
                 self.paste = Some(Vec::new());
                 return (length, None);
+            }
+            if let Some((modifier, code)) = params.strip_prefix("27;").and_then(|params| params.split_once(';')) {
+                return (length, enhanced_key(code, modifier));
             }
             let (base, modifier) = split_params(&params);
             return match csi_tilde(&base) {
@@ -199,13 +213,13 @@ impl KeyDecoder {
         let buffer = &self.buffer;
         let bel = buffer[2..].iter().position(|&b| b == 0x07).map(|p| p + 2);
         let st = buffer[2..].windows(2).position(|w| w == b"\x1b\\").map(|p| p + 2);
-        if let Some(bel) = bel {
-            if st.map(|s| bel < s).unwrap_or(true) {
-                return (bel + 1, None);
+        if let Some(end) = [bel.map(|i| i + 1), st.map(|i| i + 2)].into_iter().flatten().min() {
+            if buffer.starts_with(b"\x1b]11;") {
+                if let Some(appearance) = crate::sequences::appearance_from_reply(&buffer[..end]) {
+                    self.appearance = Some(appearance);
+                }
             }
-        }
-        if let Some(st) = st {
-            return (st + 2, None);
+            return (end, None);
         }
         if buffer.len() > 512 {
             return (2, None);
@@ -260,6 +274,32 @@ fn digits_value(text: &str) -> Option<u128> {
         return None;
     }
     Some(text.parse::<u128>().unwrap_or(u128::MAX))
+}
+
+fn enhanced_key(code: &str, modifier: &str) -> Option<Event> {
+    let c = char::from_u32(code.parse().ok()?)?;
+    // Lock modifiers don't change a shortcut. Don't turn unsupported modifiers into plain keys.
+    let modifier = (digits_value(modifier)?.checked_sub(1)? & !(64 | 128)) + 1;
+    if c == 'k' && modifier == 9 {
+        return Some(Event::Key("cmd+k".into()));
+    }
+    if modifier > 8 {
+        return None;
+    }
+    if matches!(c, 'g' | 'G') && modifier == 2 {
+        return Some(Event::Text("G".into()));
+    }
+    let name = match c {
+        '\t' => "tab",
+        '\r' => "enter",
+        '\x1b' => "esc",
+        '\x08' | '\x7f' => "backspace",
+        _ if c.is_control() => return None,
+        _ if modifier == 1 => return Some(Event::Text(c.to_string())),
+        ' ' => "space",
+        _ => return Some(Event::Key(format!("{}{}", modifier_prefix(modifier), c))),
+    };
+    Some(Event::Key(format!("{}{name}", modifier_prefix(modifier))))
 }
 
 fn split_params(params: &str) -> (String, u128) {
@@ -362,6 +402,37 @@ mod tests {
     }
 
     #[test]
+    fn ctrl_enter_decodes_in_kitty_and_modify_other_keys() {
+        let mut decoder = KeyDecoder::new();
+        assert!(decoder.feed(b"\x1b[13;").is_empty());
+        assert_eq!(decoder.feed(b"5u\x1b[27;5;13~\r"), [key("ctrl+enter"), key("ctrl+enter"), key("enter")]);
+    }
+
+    #[test]
+    fn kitty_disambiguation_preserves_escape_and_control_shortcuts() {
+        assert_eq!(
+            KeyDecoder::new().feed(b"\x1b[27u\x1b[106;5u\x1b[102;69u\x1b[13;5:3u"),
+            [key("esc"), key("ctrl+j"), key("ctrl+f")],
+        );
+    }
+
+    #[test]
+    fn open_shortcut_decodes_remapped_and_native_cmd_k() {
+        assert_eq!(
+            KeyDecoder::new().feed(b"\x1b[107;7u\x1b[107;9u\x1b[106;9u"),
+            [key("ctrl+alt+k"), key("cmd+k")],
+        );
+    }
+
+    #[test]
+    fn list_shortcuts_decode_in_legacy_and_kitty_input() {
+        assert_eq!(
+            KeyDecoder::new().feed(b"G\x1b[103;2u\x1b1\x1b[57;3u"),
+            [text("G"), text("G"), key("alt+1"), key("alt+9")],
+        );
+    }
+
+    #[test]
     fn escape_needs_a_flush() {
         let mut decoder = KeyDecoder::new();
         assert_eq!(decoder.feed(b"\x1b"), vec![]);
@@ -425,6 +496,15 @@ mod tests {
         assert_eq!(KeyDecoder::new().feed(b"\x1b]11;rgb:0/0/0\x1b\\z"), vec![text("z")]);
     }
 
+    #[test]
+    fn appearance_reply_can_arrive_in_chunks_between_keys() {
+        let mut decoder = KeyDecoder::new();
+        assert_eq!(decoder.feed(b"+\x1b]11;rgb:ffff/"), vec![text("+")]);
+        assert_eq!(decoder.take_appearance(), None);
+        assert_eq!(decoder.feed(b"ffff/ffff\x07a"), vec![text("a")]);
+        assert_eq!(decoder.take_appearance(), Some("light"));
+        assert_eq!(decoder.take_appearance(), None);
+    }
     #[test]
     fn unknown_sequences_are_ignored() {
         assert_eq!(KeyDecoder::new().feed(b"\x1b[?25h"), vec![]);

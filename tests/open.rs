@@ -1,6 +1,4 @@
-//! `--open`, run as Herdr runs it. A real process, because `--open` execs:
-//! a failed exec inside the test runner would leave it with SIGPIPE back at
-//! its default, and the next write to a closed socket would kill every test.
+//! `--open`, run as Herdr runs it.
 #![cfg(unix)]
 
 use std::process::{Command, Stdio};
@@ -17,6 +15,6 @@ fn missing_herdr_is_reported_not_raised() {
         .expect("run herdr-bar --open");
     assert_eq!(output.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("herdr-bar: could not run herdr:"), "{}", stderr);
+    assert!(stderr.contains("herdr-bar: herdr binary not found"), "{}", stderr);
     assert!(output.stdout.is_empty());
 }

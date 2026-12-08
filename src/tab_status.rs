@@ -160,10 +160,7 @@ impl TabStatus {
     // -- records ---------------------------------------------------------------
 
     pub fn load(path: Option<&PathBuf>) -> Map {
-        let Some(path) = path else { return Map::new() };
-        let Ok(data) = std::fs::read(path) else { return Map::new() };
-        let Ok(text) = String::from_utf8(data) else { return Map::new() };
-        let Ok(Value::Dict(saved)) = pyjson::loads(&text) else { return Map::new() };
+        let Some(Value::Dict(saved)) = path.and_then(|path| pyjson::read_file(path)) else { return Map::new() };
         let mut records = Map::new();
         for (tab_id, record) in saved.iter() {
             let Value::Dict(record) = record else { continue };

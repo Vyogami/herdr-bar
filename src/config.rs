@@ -5,7 +5,8 @@
 //! Values keep their JSON type where the Python release tested identity
 //! (`preview is True`), so a config means exactly what it used to.
 
-use crate::app::SCOPES;
+use crate::app::{known_scope, SCOPES};
+use crate::launch::PREFIX_TARGET;
 use crate::pyjson::{self, Map, Value};
 use crate::pystr;
 use std::path::PathBuf;
@@ -15,6 +16,8 @@ pub struct Config {
     pub preview: Value,
     pub mouse: bool,
     pub agent_icons: Value,
+    pub icons: Value,
+    pub status_symbols: Value,
     pub refresh_ms: i128,
     pub workspaces: Value,
     pub colors: Map,
@@ -34,9 +37,73 @@ pub struct Config {
     pub follow_new_sessions: bool,
     /// List plugin actions as rows the bar can run.
     pub actions: bool,
+    /// Kinds omitted from Everything until a query is entered.
+    pub hide_by_default: Vec<&'static str>,
     /// `"list"`, the flat alt-tab order, or `"tree"`: rows grouped under
     /// their workspace.
     pub layout: &'static str,
+    /// Typed prefix -> filter or launcher.
+    pub prefixes: Vec<(String, &'static str)>,
+    pub show_prefix_hints: bool,
+    /// None means ask; otherwise this is one of the two supported destinations.
+    pub launch_place: Option<&'static str>,
+    pub launch_agent: String,
+    pub launch_agent_by_folder: Vec<(PathBuf, String)>,
+    pub launch_roots: Vec<String>,
+    pub launch_depth: usize,
+    pub launch_ignore: Vec<String>,
+    pub ask_key: String,
+}
+
+const DEFAULT_PREFIXES: &[(&str, &str)] = &[
+    ("@", "agent"),
+    ("%", "pane"),
+    (":p", "pane"),
+    ("$", "tab"),
+    ("!", "blocked"),
+    (">", "action"),
+    (":h", "history"),
+    ("+", PREFIX_TARGET),
+    (":d", PREFIX_TARGET),
+    (":w", crate::worktree::PREFIX_TARGET),
+    (":s", crate::settings::PREFIX_TARGET),
+    (":c", "copilot"),
+    (":cl", "claude"),
+    (":cx", "codex"),
+    (":ag", "agy"),
+];
+
+const HIDEABLE_KINDS: &[&str] = &["action", "pane", "history", "agent", "tab"];
+
+/// The `prefixes` map overrides defaults, and null removes a key. `?` is reserved for help.
+fn prefixes(value: Option<&Value>, defaults: bool) -> Vec<(String, &'static str)> {
+    let mut out: Vec<(String, &'static str)> = if defaults {
+        DEFAULT_PREFIXES.iter().map(|&(key, target)| (key.to_string(), target)).collect()
+    } else {
+        Vec::new()
+    };
+    let Some(Value::Dict(map)) = value else { return out };
+    for (key, value) in map.iter() {
+        if key.is_empty() || key.starts_with(crate::app::PREFIX_HELP_SIGIL)
+            || key.chars().any(|c| c.is_whitespace() || c.is_control())
+        {
+            continue;
+        }
+        if matches!(value, Value::Null) {
+            out.retain(|(k, _)| k != key);
+        } else if let Some(scope) = value.as_str().and_then(|name| {
+            match name {
+                PREFIX_TARGET => Some(PREFIX_TARGET),
+                crate::worktree::PREFIX_TARGET => Some(crate::worktree::PREFIX_TARGET),
+                crate::settings::PREFIX_TARGET => Some(crate::settings::PREFIX_TARGET),
+                _ => known_scope(name),
+            }
+        }) {
+            out.retain(|(k, _)| k != key);
+            out.push((key.clone(), scope));
+        }
+    }
+    out
 }
 
 /// Python's `int(value)` for whatever JSON put there; None where it raises.
@@ -76,8 +143,19 @@ impl Default for Config {
 }
 
 impl Config {
+    pub fn bar_theme(&self, appearance: Option<&str>) -> crate::theme::Theme {
+        let configured = &self.selection_background;
+        let automatic = crate::theme::default_selection_background(appearance).map(Value::str);
+        let background = if configured.as_str() == Some("auto") { automatic.as_ref() } else { Some(configured) };
+        let mut theme = crate::theme::Theme::new(Some(&self.colors), background, appearance);
+        theme.icon_set = crate::icons::IconSet::from_config(&self.icons);
+        theme.status_symbols = crate::icons::status_symbols(&self.status_symbols);
+        theme
+    }
+
     pub fn from_values(values: &Map) -> Config {
         let get = |key: &str| values.get(key);
+        let text = |key: &str| get(key).and_then(Value::as_str);
         let or = |key: &str, default: Value| get(key).cloned().unwrap_or(default);
         let refresh_ms = match get("refresh_ms") {
             None => 900,
@@ -88,6 +166,8 @@ impl Config {
             preview: or("preview", Value::str("auto")),
             mouse: get("mouse").map(|v| v.truthy()).unwrap_or(true),
             agent_icons: or("agent_icons", Value::str("auto")),
+            icons: or("icons", Value::str("unicode")),
+            status_symbols: or("status_symbols", Value::str("auto")),
             refresh_ms,
             workspaces: or("workspaces", Value::str("auto")),
             colors: match get("colors") {
@@ -110,6 +190,37 @@ impl Config {
             select_current: get("select_current").map(|v| v.is_true()).unwrap_or(false),
             follow_new_sessions: get("follow_new_sessions").map(|v| v.is_true()).unwrap_or(false),
             actions,
+            hide_by_default: match get("hide_by_default") {
+                Some(Value::List(kinds)) => kinds.iter()
+                    .filter_map(|kind| HIDEABLE_KINDS.iter().copied().find(|&name| kind.as_str() == Some(name)))
+                    .collect(),
+                _ => vec!["action", "history"],
+            },
+            prefixes: prefixes(get("prefixes"), !get("prefix_defaults").is_some_and(Value::is_false)),
+            show_prefix_hints: !get("show_prefix_hints").is_some_and(Value::is_false),
+            launch_place: match text("launch_place") {
+                Some("tab") => Some("tab"),
+                Some("workspace") => Some("workspace"),
+                _ => None,
+            },
+            launch_agent: text("launch_agent").unwrap_or("ask").to_string(),
+            launch_agent_by_folder: get("launch_agent_by_folder").and_then(Value::as_dict).into_iter()
+                .flat_map(|map| map.iter())
+                .filter_map(|(folder, kind)| {
+                    let folder = PathBuf::from(crate::pyos::expanduser(folder));
+                    folder.is_absolute().then_some((folder, kind.as_str()?.to_string()))
+                }).collect(),
+            ask_key: text("ask_key")
+                .filter(|key| !key.is_empty() && *key != "enter" && !key.chars().any(|c| c.is_control() || c.is_whitespace()))
+                .unwrap_or("ctrl+enter").to_string(),
+            launch_roots: if get("launch_roots").is_some() { strings(get("launch_roots")) } else { vec!["~".into()] },
+            launch_depth: get("launch_depth").and_then(py_int).map(|d| d.clamp(1, 12) as usize).unwrap_or(4),
+            launch_ignore: if get("launch_ignore").is_some() {
+                strings(get("launch_ignore"))
+            } else {
+                ["node_modules", "target", "Library", ".cache", ".Trash", ".cargo", ".npm", ".rustup", "Applications", "Movies", "Music", "Pictures"]
+                    .iter().map(|s| s.to_string()).collect()
+            },
             layout: if get("layout").and_then(|v| v.as_str()) == Some("tree") { "tree" } else { "list" },
         }
     }
@@ -123,11 +234,8 @@ impl Config {
     }
 
     pub fn load() -> Config {
-        let Some(path) = Config::path() else { return Config::default() };
-        let Ok(data) = std::fs::read(&path) else { return Config::default() };
-        let Ok(text) = String::from_utf8(data) else { return Config::default() };
-        match pyjson::loads(&text) {
-            Ok(Value::Dict(map)) => Config::from_values(&map),
+        match Config::path().and_then(|path| pyjson::read_file(&path)) {
+            Some(Value::Dict(map)) => Config::from_values(&map),
             _ => Config::default(),
         }
     }
@@ -142,7 +250,7 @@ impl Config {
         if chosen || self.preview.is_true() || self.preview.is_false() {
             return available_width >= 60;
         }
-        available_width >= 92
+        available_width >= 98
     }
 
     pub fn wants_workspaces(&self, workspace_count: usize) -> bool {
@@ -206,6 +314,39 @@ mod tests {
             pyjson::loads(r#"{"layout": "tree", "workspaces": false}"#).unwrap().as_dict().unwrap(),
         );
         assert!(tree_without.wants_workspaces(2));
+    }
+
+    #[test]
+    fn prefixes_extend_the_defaults() {
+        let find = |c: &Config, key: &str| c.prefixes.iter().find(|(k, _)| k == key).map(|(_, v)| *v);
+        assert_eq!(find(&Config::default(), "@"), Some("agent"));
+        assert_eq!(find(&Config::default(), ":p"), Some("pane"));
+        assert_eq!(find(&Config::default(), ":d"), Some(PREFIX_TARGET));
+        assert_eq!(find(&with("prefixes", r#"{":d":null}"#), ":d"), None);
+        assert_eq!(find(&Config::default(), ":w"), Some(crate::worktree::PREFIX_TARGET));
+        let moved = with("prefixes", r#"{":w":null,"gw":"worktree"}"#);
+        assert_eq!((find(&moved, ":w"), find(&moved, "gw")), (None, Some(crate::worktree::PREFIX_TARGET)));
+        assert_eq!(find(&Config::default(), ":cl"), Some("claude"));
+        let c = with("prefixes", r#"{"@": null, "~": "history", ":cl": "nope", "a b": "tab", "\u001b": "tab", ">": "pane", "+": "history", "+h": "history"}"#);
+        assert_eq!(find(&c, "@"), None);
+        assert_eq!(find(&c, "~"), Some("history"));
+        assert_eq!(find(&c, ":cl"), Some("claude"));
+        assert_eq!(find(&c, "a b"), None);
+        assert_eq!(find(&c, "\x1b"), None);
+        assert_eq!(find(&c, ">"), Some("pane"));
+        assert_eq!(find(&c, "+"), Some("history"));
+        assert_eq!(find(&c, "+h"), Some("history"));
+        assert_eq!(find(&with("prefixes", "5"), "$"), Some("tab"));
+    }
+
+    #[test]
+    fn prefix_defaults_can_be_replaced_without_overriding_help() {
+        let config = Config::from_values(pyjson::loads(
+            r#"{"prefix_defaults":false,"prefixes":{"g":"agent","?":"tab","?x":"tab"},"show_prefix_hints":false}"#,
+        ).unwrap().as_dict().unwrap());
+        assert_eq!(config.prefixes, vec![("g".to_string(), "agent")]);
+        assert!(!config.show_prefix_hints);
+        assert!(Config::default().show_prefix_hints);
     }
 
     #[test]

@@ -32,9 +32,7 @@ impl Recents {
 
     fn load(&mut self) {
         let Some(path) = &self.path else { return };
-        let Ok(data) = std::fs::read(path) else { return };
-        let Ok(text) = String::from_utf8(data) else { return };
-        let Ok(data) = pyjson::loads(&text) else { return };
+        let Some(data) = pyjson::read_file(path) else { return };
         let Value::List(entries) = data.get("entries") else { return };
         let mut cleaned = Vec::new();
         for entry in entries {

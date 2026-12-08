@@ -7,12 +7,15 @@ mod auto_title;
 mod cli;
 mod client;
 mod config;
+mod discover;
 mod fuzzy;
 mod fxhash;
+mod history;
 mod host;
 mod icons;
 mod items;
 mod keys;
+mod launch;
 mod mru;
 mod opener;
 mod paint;
@@ -26,7 +29,9 @@ mod pystr;
 mod render;
 mod renaming_guard;
 mod sequences;
+mod settings;
 mod sha256;
+mod snapshot_cache;
 mod tab_status;
 mod term;
 #[cfg(test)]
@@ -35,6 +40,7 @@ mod textutil;
 mod theme;
 mod title_watcher;
 mod unicode_tables;
+mod worktree;
 
 fn main() {
     let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();

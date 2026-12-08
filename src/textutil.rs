@@ -100,6 +100,10 @@ pub fn sanitize(text: &str, replacement: &str) -> String {
     out
 }
 
+pub fn sanitize_terminal(text: &str) -> String {
+    sanitize(text, " ").replace(char::is_control, " ")
+}
+
 /// Cut text to a display width, appending an ellipsis when it was cut.
 pub fn truncate(text: &str, width: isize) -> String {
     truncate_with(text, width, "…")

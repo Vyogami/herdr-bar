@@ -5,25 +5,25 @@ use crate::client::HerdrClient;
 use crate::config::Config;
 use crate::host;
 use crate::icons;
-use crate::items::{build_items, KIND_ACTION};
+use crate::items::{build_items, Item, KIND_ACTION, KIND_AGENT, KIND_PANE, KIND_SPACE};
 use crate::mru::Recents;
 use crate::opener::open_bar;
 use crate::pyjson::{self, Map, Value};
-use crate::term::{detect_appearance, isatty, Terminal};
-use crate::theme::{default_selection_background, Theme};
+use crate::term::{isatty, Terminal};
 use crate::title_watcher;
 use std::io::Write;
 use std::path::PathBuf;
 
-pub const VERSION: &str = "0.14.0";
+pub const VERSION: &str = "1.0.0";
 
 pub const USAGE: &str = "herdr-bar - jump to any Herdr tab, pane, or agent
 
 usage: run.py [options]
 
 options:
-  --open      open the bar popup through the Herdr CLI
+  --open      open the bar popup
   --list      print the rows the bar would show, as JSON
+  --bench     time snapshot fetch, item build, and first-frame drawing
   --doctor    print environment diagnostics
   --version   print the plugin version
   --help      show this message
@@ -162,6 +162,45 @@ fn list(client: &mut HerdrClient) -> crate::client::Result<i32> {
     Ok(0)
 }
 
+fn milliseconds(started: std::time::Instant) -> f64 {
+    started.elapsed().as_secs_f64() * 1000.0
+}
+
+fn bench(client: &mut HerdrClient, config: Config) -> crate::client::Result<i32> {
+    let started = std::time::Instant::now();
+    let snapshot = client.snapshot()?;
+    let fetch_ms = milliseconds(started);
+    let started = std::time::Instant::now();
+    let pool = Pool::build(&snapshot, &config);
+    let build_ms = milliseconds(started);
+    let theme = config.bar_theme(None);
+    let mut bar = Bar::new(client.clone(), config, Recents::new(None), theme);
+    bar.bootstrap(Ok(pool), Vec::new())?;
+    let width = std::env::var("COLUMNS").ok().and_then(|v| v.parse().ok()).unwrap_or(120);
+    let height = std::env::var("LINES").ok().and_then(|v| v.parse().ok()).unwrap_or(30);
+    let started = std::time::Instant::now();
+    bar.benchmark_first_frame(width, height);
+    let draw_ms = milliseconds(started);
+    out(&format!("snapshot fetch  {:.3} ms\nitem build      {:.3} ms\nfirst frame     {:.3} ms\n", fetch_ms, build_ms, draw_ms));
+    Ok(0)
+}
+
+fn target_exists(snapshot: &Value, item: &Item) -> bool {
+    let has = |list: &str, key: &str, expected: &str| {
+        snapshot.get(list).list_or_empty().iter().any(|entry| entry.get(key).as_str() == Some(expected))
+    };
+    if item.kind == KIND_SPACE {
+        return has("workspaces", "workspace_id", &item.workspace_id);
+    }
+    if item.kind == KIND_AGENT {
+        return item.pane_id.as_deref().is_some_and(|id| has("agents", "pane_id", id));
+    }
+    if item.kind == KIND_PANE {
+        return item.pane_id.as_deref().is_some_and(|id| has("panes", "pane_id", id));
+    }
+    item.tab_id.as_deref().is_none_or(|id| has("tabs", "tab_id", id))
+}
+
 pub fn main(args: Vec<String>) -> i32 {
     let has = |flag: &str| args.iter().any(|a| a == flag);
     if has("--help") || has("-h") {
@@ -216,14 +255,18 @@ pub fn main(args: Vec<String>) -> i32 {
             Err(error) => fail(&error.message),
         };
     }
+    if has("--bench") {
+        return match bench(&mut client, config) {
+            Ok(code) => code,
+            Err(error) => fail(&error.message),
+        };
+    }
 
     if !isatty(0) || !isatty(1) {
         return fail("needs a terminal; run it from Herdr with `plugin pane open`");
     }
 
-    // Two slow, independent reads run on their own threads while the
-    // terminal answers the appearance query: the font check (fc-match) and
-    // the first snapshot. Both are joined, in the original order, below.
+    // Overlap the snapshot with the optional font and action lookups.
     if config.agent_icons.as_str() == Some("auto") {
         icons::prefetch();
     }
@@ -236,40 +279,40 @@ pub fn main(args: Vec<String>) -> i32 {
     // The answer comes back over a channel so the thread can go on to free
     // the parsed snapshot while the bar draws.
     let (fetched, fetch) = std::sync::mpsc::channel();
+    let mut fetch_client = client.clone();
     std::thread::spawn(move || {
-        let mut client = client;
         let mut answer = Vec::new();
         // Nothing to compare against yet, so this always reads a snapshot.
-        let snapshot = client.snapshot_since(&mut answer).map(|snapshot| snapshot.unwrap_or(Value::Null));
+        let snapshot = fetch_client.snapshot_since(&mut answer).map(|snapshot| snapshot.unwrap_or(Value::Null));
         let pool = snapshot.as_ref().map(|snapshot| Pool::build(snapshot, &fetch_config)).map_err(|error| error.clone());
-        let _ = fetched.send((client, pool, answer));
+        let _ = fetched.send((pool, answer));
+        if let Ok(snapshot) = &snapshot {
+            crate::snapshot_cache::save(snapshot);
+        }
         drop(snapshot);
     });
 
-    let mut recents = Recents::new(state_path());
-    let configured = config.selection_background.clone();
-    let auto = configured.as_str() == Some("auto");
-    // One appearance query, and only when something still depends on it: it
-    // costs a round trip to the terminal on every open.
-    let mut appearance = None;
-    if auto || !config.colors.contains_key("muted") {
-        appearance = detect_appearance(0.12);
-    }
-    let selection_background: Option<Value> =
-        if auto { default_selection_background(appearance).map(Value::str) } else { Some(configured) };
-    let theme = Theme::new(Some(&config.colors), selection_background.as_ref(), appearance);
+    let recents = Recents::new(state_path());
+    let appearance_pending = config.selection_background.as_str() == Some("auto") || !config.colors.contains_key("muted");
+    let theme = config.bar_theme(None);
 
-    title_watcher::start(false);
     let mouse = config.mouse;
-    let (client, pool, answer) = fetch.recv().expect("the snapshot thread panicked");
+    let cached = crate::snapshot_cache::load().map(|snapshot| Pool::build(&snapshot, &config));
+    let (pool, answer, initial_refresh) = match cached {
+        Some(pool) => (Ok(pool), Vec::new(), Some(fetch)),
+        None => {
+            let (pool, answer) = fetch.recv().expect("the snapshot thread panicked");
+            (pool, answer, None)
+        }
+    };
     // Never dropped: the process ends right after, and freeing thousands of
     // rows one by one would only delay the exit (Bar owns nothing to flush).
-    let mut bar = std::mem::ManuallyDrop::new(Bar::new(client, config, Recents::new(None), theme));
-    std::mem::swap(&mut bar.recents, &mut recents);
-    if let Some(actions) = actions {
-        bar.actions = actions.join().unwrap_or_default();
+    let mut bar = std::mem::ManuallyDrop::new(Bar::new(client, config, recents, theme));
+    if let Some(refresh) = initial_refresh {
+        bar.set_initial_refresh(refresh);
     }
     if let Err(error) = bar.bootstrap(pool, answer) {
+        title_watcher::start(false);
         return fail(&error.message);
     }
 
@@ -278,7 +321,18 @@ pub fn main(args: Vec<String>) -> i32 {
             Ok(terminal) => terminal,
             Err(error) => return fail(&host::os_error_str(&error)),
         };
-        bar.run(&mut terminal)
+        // Paint without waiting for optional lookups or a terminal reply.
+        bar.draw(&mut terminal);
+        if appearance_pending {
+            terminal.write(crate::sequences::APPEARANCE_QUERY);
+            terminal.flush();
+        }
+        bar.theme.agent_icons = icons::enabled(&bar.config.agent_icons);
+        if let Some(actions) = actions {
+            bar.install_actions(actions.join().unwrap_or_default());
+        }
+        title_watcher::start(false);
+        bar.run(&mut terminal, appearance_pending)
     };
 
     let Some(chosen) = chosen else { return 0 };
@@ -289,6 +343,14 @@ pub fn main(args: Vec<String>) -> i32 {
             Ok(()) => 0,
             Err(error) => fail(&error.message),
         };
+    }
+    let snapshot = match bar.client.snapshot() {
+        Ok(snapshot) => snapshot,
+        Err(error) => return fail(&error.message),
+    };
+    crate::snapshot_cache::save(&snapshot);
+    if !target_exists(&snapshot, &item) {
+        return fail("selected row is no longer available");
     }
     if let Err(error) = jump(&mut bar.client, &item) {
         return fail(&error.message);
@@ -303,4 +365,21 @@ pub fn main(args: Vec<String>) -> i32 {
     bar.recents.touch(&item.key, &item.title);
     bar.recents.save();
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closed_cached_agent_is_not_a_live_target() {
+        let snapshot = crate::testutil::snapshot();
+        let item = build_items(&snapshot).into_iter().find(|item| item.kind == KIND_AGENT).unwrap();
+        assert!(target_exists(&snapshot, &item));
+        let mut closed = snapshot.clone();
+        if let Some(Value::List(agents)) = closed.as_dict_mut().and_then(|map| map.get_mut("agents")) {
+            agents.retain(|agent| agent.get("pane_id").as_str() != item.pane_id.as_deref());
+        }
+        assert!(!target_exists(&closed, &item));
+    }
 }

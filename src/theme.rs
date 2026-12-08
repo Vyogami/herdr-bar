@@ -41,8 +41,8 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("muted", "244"),
     ("blocked", "bright_red"),
     ("working", "#c78a1f"),
-    ("done", "bright_cyan"),
-    ("idle", "bright_green"),
+    ("done", "green"),
+    ("idle", "#6b8f6b"),
     ("unknown", "bright_black"),
     ("match", "bright_blue"),
     ("agent_claude", "#D97757"),
@@ -56,15 +56,18 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("agent_agy", "#7298F3"),
 ];
 
-pub fn status_glyph(status: &str) -> &'static str {
-    match status {
-        "blocked" => "◉",
-        "working" => "◐",
-        "done" => "●",
-        "idle" => "✓",
-        "none" => "·",
-        "action" => "›",
-        _ => "○",
+/// Herdr's "color dots" (a filled dot, hollow for idle) or its "distinct symbols" set.
+pub fn status_glyph(symbols: bool, status: &str) -> &'static str {
+    match (status, symbols) {
+        ("none", _) => "·",
+        ("action", _) => "›",
+        ("idle", false) => "○",
+        ("blocked", true) => "×",
+        ("working", true) => "◐",
+        ("done", true) => "✓",
+        ("idle", true) => "○",
+        (_, true) => "·",
+        (_, false) => "●",
     }
 }
 
@@ -112,6 +115,8 @@ pub fn parse_value(value: &Value) -> Option<String> {
 pub struct Theme {
     fg: HashMap<String, String>,
     pub agent_icons: bool,
+    pub icon_set: crate::icons::IconSet,
+    pub status_symbols: bool,
     pub selection_bg: String,
 }
 
@@ -145,8 +150,14 @@ impl Theme {
         Theme {
             fg,
             agent_icons: false,
+            icon_set: crate::icons::IconSet::None,
+            status_symbols: false,
             selection_bg: selection.map(|p| format!("\x1b[48;{}m", p)).unwrap_or_default(),
         }
+    }
+
+    pub fn status_glyph(&self, status: &str) -> &'static str {
+        status_glyph(self.status_symbols, status)
     }
 
     pub fn fg(&self, role: &str) -> &str {

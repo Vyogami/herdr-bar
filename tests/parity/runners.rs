@@ -52,6 +52,8 @@ fn run_bar(spec: &Value, scenario: &Value) -> Value {
     let mut screen = Screen::new(width, height);
     let mut frames = Vec::new();
     let mut fed = 0;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while session.output.is_empty() && Instant::now() < deadline && session.pump(settle) {}
     session.drain(num(spec.get("first_settle")));
     let open = dict(vec![("after", Value::str("open"))]);
     for step in std::iter::once(&open).chain(scenario.get("steps").list_or_empty()) {

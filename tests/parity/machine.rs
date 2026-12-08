@@ -150,11 +150,16 @@ impl Machine {
     /// Every file under the state directory, volatile parts masked.
     pub fn state_files(&self) -> Value {
         let watcher = self.watcher_dir().strip_prefix(&self.state_dir).unwrap().to_str().unwrap().to_string();
+        let snapshot_cache = self.state_dir.join("snapshots");
         let mut out = BTreeMap::new();
         let mut pending = vec![self.state_dir.clone()];
         while let Some(directory) = pending.pop() {
             for entry in std::fs::read_dir(&directory).unwrap().flatten() {
                 let path = entry.path();
+                // Cache filenames depend on each run's temporary socket path.
+                if path == snapshot_cache {
+                    continue;
+                }
                 if path.is_dir() {
                     pending.push(path);
                     continue;
