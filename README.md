@@ -1,13 +1,12 @@
 # herdr-bar — auto tab titles, agent icons & Cmd+K search
 
-[![ci](https://github.com/jeffarese/herdr-bar/actions/workflows/ci.yml/badge.svg)](https://github.com/jeffarese/herdr-bar/actions/workflows/ci.yml)
+[![ci](https://github.com/Vyogami/herdr-bar/actions/workflows/ci.yml/badge.svg)](https://github.com/Vyogami/herdr-bar/actions/workflows/ci.yml)
 
-> [!TIP]
-> ### Using the new Herdr desktop app? Get [herdr-bar-mod](https://github.com/jeffarese/herdr-bar-mod)
-> The app has its own extension system and does not run TUI plugins.
-> **[herdr-bar-mod](https://github.com/jeffarese/herdr-bar-mod)** brings the same
-> Cmd+K quick switcher to it: live status, fuzzy search, a terminal preview, and
-> agents on your other machines. [Watch the demo →](https://github.com/jeffarese/herdr-bar-mod#readme)
+> [!NOTE]
+> Vyogami's fork of [jeffarese/herdr-bar](https://github.com/jeffarese/herdr-bar) (MIT),
+> now a standalone project. It adds a faster open, a folder launcher, multi-agent chat
+> history with resume (Copilot, Claude, Codex, Antigravity), a worktree picker, in-bar
+> settings, configurable prefixes and Nerd Font icons.
 
 **A [Herdr](https://herdr.dev) plugin for automatic tab titles, recognizable
 agent icons, and fast session switching.** Press Cmd+K, type a few letters of a
@@ -22,7 +21,7 @@ quick switcher, for the terminal.
   Enabled by default when no competing naming plugin is detected.
 - **recognizable agent icons** — Claude, Codex, Pi, Grok, Kimi, Gemini, Cursor
   and OpenCode have distinct marks and colors. With the Herdr Agent Icons Max
-  font installed, vendor logos lead each agent row, as shown in the demo.
+  font installed, vendor logos identify agents in the agent column.
 - **optional status in the tab bar** — agent tabs lead with their logo and status,
   updated only when the status changes.
 - **fuzzy search over everything you can jump to** — agents, plain tabs, and
@@ -51,7 +50,7 @@ quick switcher, for the terminal.
 ## Install
 
 ```bash
-herdr plugin install jeffarese/herdr-bar
+herdr plugin install Vyogami/herdr-bar
 ```
 
 Then bind a key (herdr does not add keybindings for you). In your herdr
@@ -195,10 +194,9 @@ between the final check and the write cannot be detected.
 
 ## Agent icons at a glance
 
-Logos sit before the evenly spaced status and task title. Working titles use
-the orange `working` color (configurable), making a mixed Claude, Codex, Gemini,
-Pi, Grok or Kimi session easy to scan. Custom agent names remain visible; the
-vendor label is omitted when its logo already identifies it.
+Logos sit in the agent column. Custom agent names remain visible when space
+allows; the vendor label is omitted when its logo already identifies it.
+The status color is applied only to the status glyph.
 
 The logos use the **Herdr Agent Icons Max** font from
 [herdr-radar](https://github.com/hhdebb/herdr-radar) (MIT; the vendor marks
@@ -302,49 +300,154 @@ Whichever you pick, Cmd+K is likely already taken by the terminal (usually
 
 | Key | Does |
 | --- | --- |
-| type | fuzzy search; space separates terms, all of which must match |
-| `↑` `↓`, `ctrl+p` `ctrl+n`, `ctrl+k` `ctrl+j` | move |
-| `enter` | jump to the selected row and close |
-| `esc`, `ctrl+c`, `ctrl+g` | leave, change nothing |
+| type | fuzzy search; space separates terms, all of which must match. Everything searches chats and enabled plugin actions too |
+| `↑` / `↓`, `ctrl+p` / `ctrl+n`, `ctrl+k` / `ctrl+j` | move, wrapping at either end |
+| `k` / `j` | move when the query is empty or the list is focused |
+| `g` / `G`, `Home` / `End` | first / last result in list navigation |
+| `PgUp` / `PgDn`, `ctrl+u` / `ctrl+d` | move half a page; `ctrl+u` / `ctrl+d` still edit a query when the input has focus |
+| `←` / `→` | collapse / expand the selected workspace group in tree layout during list navigation |
+| `alt+1` … `alt+9` | run the Enter action for the corresponding visible row, counting from the top |
+| `enter` | jump to the selected row, run its action, or resume its chat |
+| `esc` | back one step: dismiss a prompt or preview, back out of a picker stage, clear the query, reset to Everything, then close |
+| `cmd+k` (or `ctrl+alt+k` if remapped), `ctrl+c` | close the bar from anywhere |
 | `tab` / `shift+tab` | cycle the filter |
-| `@` `%` `$` `!` on an empty query | filter to agents / panes / plain tabs / rows that need you |
+| `@` / `%` or `:p` / `$` / `!` on an empty query | filter to agents / panes / plain tabs / rows that need you |
 | `>` on an empty query | filter to plugin actions, with `"actions": true` |
+| `:h` / `:c` / `:cl` / `:cx` / `:ag` on an empty query | show all chats / Copilot / Claude / Codex / Antigravity. Use Space or Enter to finish `:c` |
+| `+` or `:d` on an empty query | launch an agent in a folder (see below) |
+| `:w` on an empty query | pick, create or remove a git worktree of the focused pane's repo (see below) |
+| `:s` on an empty query | herdr settings: config files, validate, reload, plugins (see below) |
+| `?` on an empty query | show navigation keys and available prefixes; use the arrow keys and Enter to apply a prefix |
 | `backspace` on an empty query | clear the filter, then close the selected row's tab |
 | `delete` (fn+`⌫` on a Mac laptop) | close the selected row's tab, whatever is typed |
-| `ctrl+u` / `ctrl+w` / `ctrl+d` | clear the query and return to the opening filter / delete a word / forward delete |
+| `ctrl+u` / `ctrl+w` / `ctrl+d` while editing the query | clear the query and return to the opening filter / delete a word / forward delete |
 | `ctrl+o` | toggle the preview |
 | `ctrl+r` | rename the selected row's tab; Enter saves, Esc keeps the old name |
-| `pgup` / `pgdn` | page |
+| `ctrl+f` | pick a different folder for the selected chat |
+| `ctrl+enter` in the folder picker | confirm the folder but ask for any skipped choices; on a saved chat, ask where to resume it |
+| `s`, `n`, `d`, `/` in the chat list | after moving with `↑` `↓` in a chat filter: `s` cycles the sort between date and name; `n` / `d` pick name / date, and pressing the active one again flips its direction. Date defaults to newest first (`date ↓`), name to A-Z (`name ↑`); the footer shows the active sort. `/` goes back to typing. Before you move into the list, these letters are ordinary search text |
 | wheel / click | move / select, click again to jump |
+
+The footer shows `[SEARCH]` or `[LIST]`: press `↓` to focus the results and `/`
+to return to the search field (`ctrl+a` and `ctrl+e` also work). Search input in
+chat history keeps plain letters until the list is focused. Live refreshes
+keep the selected item as long as it remains in the results.
+
+By default the footer shows the first configured prefix per filter when the query is
+empty, and key hints while you search. All aliases still work. Set `"show_prefix_hints": false` to
+show key hints at rest too; `?` still works. The top line shows the active
+filter if it fits.
+
+**Chats.** Each row shows the chat title, its folder, and, flush right, how long
+ago the chat was last active (`5m`, `2h`, `3d`), read from the agent's own
+files: the last event timestamp of the session (Copilot, Claude, Codex), with
+the file time as a fallback. Antigravity (`agy`) chats come from the `sqlite3`
+CLI reading `~/.gemini/antigravity-cli/conversation_summaries.db` (override the
+folder with `ANTIGRAVITY_CLI_DIR`); without `sqlite3` there are none. In the
+chat filters (`:h`, `:c`, `:cl`, `:cx`, `:ag`) the
+query accepts tokens anywhere; the rest of the text fuzzy-matches the title:
+
+| Token | Keeps |
+| --- | --- |
+| `in:<text>` | chats whose folder contains the text (no spaces) |
+| `agent:<name>` | chats of `copilot`, `claude`, `codex` or `agy` (a prefix is enough) |
+| `since:<n>m\|h\|d\|w` | chats active within that time, e.g. `since:2h`, `since:1w` |
+| `open:` | chats already open in a running agent |
+
+For example `:h in:herdr since:3d open:` or `in:api agent:claude login`. The
+footer shows the current sort and these tokens while a chat filter is active.
 
 **What is in the list.** Every agent, every tab that has no agent, and — once a
 session has more than one — every workspace. Selecting an agent focuses its tab
 and its pane; selecting a workspace focuses the workspace.
 
-`% panes` switches to one row per named pane. Unnamed panes stay out of the
-list. Named panes also appear in Everything and participate in its searches;
-the pane filter narrows the list to just those direct pane targets. Selecting a
-pane focuses its tab and that exact pane.
+`%` and `:p` switch to one row per named pane. With an empty Everything query,
+a named pane is omitted if a visible tab or agent row already targets it;
+other named splits can still appear. Search and the pane filter include all
+named panes. Selecting a pane focuses its tab and that exact pane.
 
 **Plugin actions.** With `"actions": true`, every plugin action you could bind
-a key to is a row too: its title, what it says it does, and the plugin it comes
-from. `>` narrows the list to them, and Enter runs the action instead of
-jumping, so one key can open the bar and from there any plugin. Actions come
-after everything else with no query and lose ties with places when you search,
-so Enter on a fresh bar still takes you somewhere. Left out: actions of
-disabled plugins and of other platforms (Herdr would refuse them), the bar's
+a key to is a row too, with its title and plugin name; its description is in
+the preview. `>` narrows the list to them, and Enter runs the action instead of
+jumping, so one key can open the bar and from there any plugin. By default,
+actions stay out of Everything until you type a query. Places win ties in search.
+Left out: actions of disabled plugins and of other platforms (Herdr would refuse them), the bar's
 own `Open bar`, and actions offered only on a text selection, which the bar
 never has. The preview shows the action's qualified id, the name a keybinding
 uses. An action gets the same context as from a keybinding: the tab and pane
 you opened the bar from. Running one does not count as a visit, so the bar
 still offers you the place you came from first next time.
 
-**What a row says.** The tab's own name comes first — that is what you named
-the work and what you remember it by — and an agent's current summary follows it
-in dimmer text. A narrow row keeps the name and drops the summary; a tab with no
-name of its own lets the summary stand in for it. Folder and workspace metadata
-is omitted when the same name is already present in the title or summary, and
-agent labels use distinct colors so mixed-agent sessions scan quickly.
+**Launching an agent.** `+` or `:d` on an empty query turns the bar into a launcher:
+type a folder (`~` works, `tab` completes the selected folder, recent folders
+come first) and press Enter, pick an agent, then pick a new tab or a new
+workspace. The bar opens it there with that folder as its working directory and
+starts the agent with `herdr agent start`. Only agents Herdr can detect and
+whose command is on your `PATH` are offered. The folders you launched in, the
+agent and the place are remembered (`launch.json` in the plugin state
+directory), so `+` and three Enters repeat the last launch. `esc` or
+`backspace` on an empty field steps back.
+
+By default, the agent and destination pickers still open with the last
+choices preselected. Configure `launch_agent` or `launch_place` to skip
+them. For example, `"launch_agent_by_folder": {"~/work": "claude",
+"~/work/api": "codex"}` starts Codex in `~/work/api` and its subfolders,
+and Claude in the rest of `~/work`. Folder rules override `launch_agent`;
+the most specific matching directory wins. If there is no remembered
+agent yet, or the chosen agent isn't installed, the agent picker opens.
+Press `ctrl+enter` instead of Enter on a folder to show both pickers anyway.
+`launch_place` also applies to chat resume; use `ctrl+enter` on the chat or in
+its `ctrl+f` folder editor to choose the destination yourself. The bar requests
+Kitty keyboard disambiguation (supported by Ghostty) while it is open. If
+your terminal sends Ctrl+Enter as ordinary Enter, set `"ask_key": "ctrl+y"`
+or another key your terminal sends distinctly.
+
+**Worktrees.** `:w` on an empty query lists the git worktrees of the focused
+pane's repo, using `herdr worktree list`. Each row shows the branch and path,
+plus these markers: `●` already open in Herdr, `here` (the focused pane's
+checkout), `main` (the main checkout), `merged` (the branch is in
+`git branch --merged` of the default branch, so it is safe to clean up),
+`dirty` (changes to tracked files), and `missing` (prunable). The list
+appears at once; `merged` follows from one background git, and `dirty` is
+checked only for the selected row, at low priority. Type to filter.
+Enter jumps to an open worktree, or opens it with `herdr worktree open --focus`.
+The first row, `+ new worktree`, asks for a branch name and then a base ref.
+The base defaults to the repo's default branch (`origin/HEAD`, then `main`,
+then `master`). An existing branch is checked out as it is. The worktree is
+created with `herdr worktree create --focus`. After opening or creating a
+worktree, the launcher's agent picker offers to start an agent there.
+`launch_agent` and `launch_agent_by_folder` skip the picker as usual; `esc`
+returns to the worktree list without starting an agent. `ctrl+x` removes the selected worktree after a confirmation
+(Enter or `y`; any other key cancels). It never forces: the bar refuses dirty
+worktrees and the main checkout, and the branch is kept. Worktrees not open in
+Herdr are removed with `git worktree remove`, and missing ones are pruned.
+Remap the key with `"prefixes": {":w": null, "gw": "worktree"}`.
+
+**Settings.** `:s` on an empty query lists what Herdr lets a plugin do about
+its settings (Herdr has no command that sets a value). Enter runs a row and the
+result shows under the list:
+
+- *herdr settings (theme, sound, toasts…)*: Herdr's own settings modal cannot
+  be opened from outside, so Enter closes the bar and shows a Herdr
+  notification with its binding, read from `[keys] settings` in `config.toml`
+  (fallback `prefix+s`), e.g. `press prefix+s (ctrl+a, then s)`.
+- *edit herdr config* / *edit bar config*: a new tab running `${EDITOR:-vi}` on
+  `config.toml` (`HERDR_CONFIG_PATH`, else `~/.config/herdr/config.toml`) or the
+  bar's `config.json`.
+- *validate config* (`herdr config check`, diagnostics shown) and *reload
+  config* (`herdr server reload-config`).
+- One row per installed plugin with its enabled state; Enter enables or
+  disables it after a confirmation (Enter or `y`; any other key cancels). The
+  bar never toggles itself, and `herdr config reset-keys` is not offered.
+- *herdr version*: version and update channel, read-only.
+
+Remap the key with `"prefixes": {":s": null, "gs": "settings"}`.
+
+**What a row says.** A row is the status glyph, the kind icon and the title,
+then fixed columns for folder, agent and age, two cells apart. The list drops trailing ` - GitHub` and ` - GitHub Copilot` branding;
+the original title, full working path, and any separate summary stay in the
+preview. The status glyph alone carries the status, in its color. Narrow rows
+prioritize the title and glyph.
 
 **Closing a tab.** `backspace` — the key macOS labels *delete* — erases the
 query first, then clears the filter, and once there is nothing left to unwind
@@ -355,8 +458,8 @@ never answer its own question. Rows are per agent but tabs are what close, so a
 tab running two agents says so before it takes both. Workspaces cannot be
 closed from the bar.
 
-**Running time.** The number next to a row is how long its process has been
-running: the agent session for an agent, the running command — or the shell
+**Running time.** When space allows, the `◷` column on the right is how long
+its process has been running: the agent session for an agent, the running command — or the shell
 itself, which reads as the age of the tab — for a plain tab. Herdr keeps no
 clocks, so this comes from the operating system, once per pane; a status that
 changed a minute ago on a two-hour-old session still says two hours.
@@ -367,7 +470,7 @@ workspace and tab number. The tab you are currently in is never first. With a
 query: best fuzzy score wins, ties broken by recency and then status. Matches in
 the title outrank matches in a working directory or an agent name. Matched
 characters are drawn bold, colored and underlined wherever the row shows the
-text they landed in — the tab name, the summary, the directory, the agent — so a
+text they landed in — the title, folder name, or agent — so a
 subsequence scattered across a sentence still reads as one, and a row that
 matched on something off screen simply shows no highlight.
 
@@ -375,13 +478,12 @@ matched on something off screen simply shows no highlight.
 workspace, the way Herdr's own Go to picker shows them, and the preview stays:
 
 ```
-  ◐ pacebeats                                          current · working
-  ├─ · server                                                  pacebeats
-  ├─ ◐ Redesign week loading screen               pacebeats · claude · working
-  └─ · logs                                                    pacebeats
-  ◉ erestor                                    feat/retry-queue · needs you
-▌ ├─ ◉ retry queue backoff                       erestor · codex · needs you
-  └─ ✓ migrations                                erestor · gemini · idle
+ ● ▣ pacebeats                  ⌂ Check weekly e…
+ · ├─ ▭ server                  ⌂ pacebeats
+ ● └─ ✦ Redesign week loading…  ⌂ pacebeats        ✦ claude
+ ● ▣ erestor                    ⌂ feat/retry-que…
+▌● ├─ ✦ retry queue backoff     ⌂ erestor          ✦ codex
+ ○ └─ ✦ migrations              ⌂ erestor          ✦ gemini
 ```
 
 Groups follow Herdr's workspace order with no query and their best match with
@@ -415,9 +517,11 @@ Optional. Write `config.json` in the plugin config directory
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `preview` | `"auto"` | `true`, `false` (hidden until `ctrl+o`), or `"auto"` (on when the popup is wide enough) |
+| `preview` | `"auto"` | `true` (show when the layout fits), `false` (hidden until `ctrl+o`), or `"auto"` (show at 100 popup columns or wider) |
 | `mouse` | `true` | click and wheel support |
 | `agent_icons` | `"auto"` | Detect the local Herdr Agent Icons Max font; `"font"` forces logos (useful over SSH); `"none"` keeps text labels only |
+| `icons` | `"unicode"` | Dim one-cell icons before each row's title, in the folder/agent/age columns and on footer hints (workspace, tab, pane, agent, folder/repo, chat, action, worktree, new, clock, sort, …; the `?` help lists them): `"unicode"` (plain symbols), `"nerd"` (needs a Nerd Font), or `"none"`; independent of `agent_icons` |
+| `status_symbols` | `"auto"` | Status glyph in the left gutter: `"dots"` (filled coloured dot, hollow ring for idle, like Herdr's sidebar), `"symbols"` (× ◐ ✓ ○ ·), or `"auto"` to follow `[ui] status_indicators` in Herdr's config.toml (dots when unset) |
 | `refresh_ms` | `900` | how often the open bar re-reads the session |
 | `workspaces` | `"auto"` | `true`, `false`, or `"auto"` (on with more than one workspace) |
 | `selection_background` | `"auto"` | `"auto"` asks the terminal for its background color, or set `"none"`, a hex value, or a 0-255 ANSI index |
@@ -429,9 +533,20 @@ Optional. Write `config.json` in the plugin config directory
 | `tab_status` | `false` | opt in to agent logos and status glyphs in tab names; `false` restores labels still owned by the watcher |
 | `running_time` | `true` | per-row running time (`47s`, `2h04m`); `false` hides it and skips the per-pane `process_info`/`ps` reading, so the bar opens faster |
 | `scope` | `"all"` | the filter the bar opens with: `"agent"` (`@ agents`), `"pane"` (`% panes`), `"tab"` (`$ shells`), `"blocked"` (`! needs you`), `"action"` (`> actions`, with `"actions": true`) or `"all"`; `backspace` on an empty query still clears it, and `ctrl+u` returns to it |
+| `prefixes` | keys in [Using it](#using-it) | Map prefixes to `all`, `agent`, `pane`, `tab`, `blocked`, `action`, `history`, `copilot`, `claude`, `codex`, `agy`, `launch`, `worktree`, or `settings`. Overrides merge with defaults; use `null` to remove a key, including `+` or `:d`. `?` is reserved for help |
+| `prefix_defaults` | `true` | `false` starts with an empty prefix map and uses only `prefixes` from the config |
+| `show_prefix_hints` | `true` | `false` shows key hints instead of prefix hints on an empty query |
+| `launch_place` | `"ask"` | `"tab"` or `"workspace"` skips the destination picker for launches and chat resumes |
+| `launch_agent` | `"ask"` | `"last"` uses the last launched agent; an installed agent kind such as `"codex"` skips the agent picker |
+| `launch_agent_by_folder` | `{}` | Map absolute or `~` directory paths to installed agent kinds. The longest matching directory overrides `launch_agent` |
+| `launch_roots` | `["~"]` | Folders searched for git repos to list in the launcher's folder stage (`+`), even with an empty query. Discovered repos get the repo icon (`(repo)` with `"icons": "none"`); results are cached in the plugin state directory and refreshed in the background every ~10 minutes |
+| `launch_depth` | `4` | How many folder levels below each root to search (1 to 12). A folder with a `.git` entry (including worktrees) counts as a repo and is not searched further |
+| `launch_ignore` | `node_modules`, `target`, `Library`, `.cache`, `.Trash`, `.cargo`, `.npm`, `.rustup`, `Applications`, `Movies`, `Music`, `Pictures` | Folder names the repo search skips. Setting it replaces the list; hidden folders are always skipped |
+| `ask_key` | `"ctrl+enter"` | Show skipped launch or resume choices for this run. Use a decoded key name other than plain `"enter"`, e.g. `"ctrl+y"` |
 | `layout` | `"list"` | `"list"`, the flat alt-tab order, or `"tree"`: rows grouped under their workspace (see [Tree layout](#using-it)); the tree always shows workspace headings, whatever `workspaces` says |
 | `select_current` | `false` | `true` opens with the row you are in selected instead of the one you came from; the order stays the same, so that row follows the recently visited ones |
 | `actions` | `false` | `true` lists plugin actions as rows that run on Enter; `>` filters to them. The list is read once per open |
+| `hide_by_default` | `["action", "history"]` | kinds hidden in Everything only when the query is empty: `"action"`, `"pane"`, `"history"`, `"agent"`, `"tab"`. `[]` hides no kinds; duplicate pane rows are still omitted at rest. Search and dedicated filters still include hidden kinds; actions still require `"actions": true` |
 | `colors` | `{}` | role → `#rrggbb`, an ANSI name (`bright_blue`), or 0-255. Roles: `accent`, `match`, `text`, `muted`, `blocked`, `working`, `done`, `idle`, `unknown`, plus `agent_claude`, `agent_codex`, `agent_pi`, `agent_grok`, `agent_kimi`, `agent_gemini`, `agent_cursor`, `agent_opencode`, `agent_agy` |
 
 Colors default to plain ANSI, so the bar follows whatever theme your terminal
@@ -465,6 +580,13 @@ action asks. Running times come from `pane.process_info` plus `ps` (the process
 creation time on Windows), one reading per
 pane on the way onto the screen and then ticked locally, because a start time
 never moves. If the socket is unavailable it falls back to the `herdr` CLI.
+Opening the popup (`--open`) uses the socket's `plugin.pane.open` the same way.
+Warm opens paint the last snapshot, cached per server under
+`HERDR_PLUGIN_STATE_DIR/snapshots/`, while the live one loads; focusing a row
+checks it against a live snapshot first, so a stale row never jumps to a closed
+target. Paths, titles and errors are stripped of terminal controls before they
+are drawn, and a chat's resume ID is validated whole (no option-shaped IDs, a
+UUID for Codex) before it reaches the agent's command line.
 Eligible Claude, Codex, Pi, OmO, OpenCode, Copilot and Antigravity tabs are updated through `tab.rename`, with a fresh
 name and session check before each write. Claude transcript fallback uses a
 bounded local read, as does the Antigravity annotation read (64 KiB at most). `--list` and `--doctor` remain read-only. A singleton
@@ -492,7 +614,7 @@ in the server's state subdirectory. Tab titles themselves are stored by Herdr.
 ## Development
 
 ```bash
-git clone https://github.com/jeffarese/herdr-bar
+git clone https://github.com/Vyogami/herdr-bar
 cd herdr-bar
 HERDR_BAR_BUILD=source sh scripts/install.sh   # build this clone (Rust 1.88+)
 herdr plugin link .         # link never runs the build step, so build first
@@ -502,6 +624,7 @@ HERDR_BAR_PARITY_ONLY=bar-rename cargo test --test parity   # one parity scenari
 HERDR_BAR_PARITY_BLESS=1 cargo test --test parity           # accept an intended UI change
 bin/herdr-bar --doctor                          # environment diagnostics
 bin/herdr-bar --list                            # the rows, as JSON
+bin/herdr-bar --bench                           # snapshot, build and first-frame timings
 ```
 
 The bar started as a Python package, and the tests keep the Rust port to what

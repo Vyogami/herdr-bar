@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.0.0
+
+Vyogami fork, standalone from upstream `jeffarese/herdr-bar` 0.14.0.
+
+- Faster open: cached startup snapshot with a background refresh.
+- Folder launcher (`:d`, `+`), worktree picker (`:w`) and in-bar settings (`:s`).
+- Chat history (`>`) for Copilot, Claude, Codex and Antigravity, with resume
+  in the chat's folder, `agent:`/`in:`/`since:`/`open:` filters and sort keys.
+- Configurable `prefixes`, Nerd Font icons and an icon legend under `?`.
+- Mouse wheel works in the prefix help and the launcher, worktree and settings pickers.
+
 ## Unreleased
 
 - Add `"layout": "tree"` (#33), which groups the rows under their workspace
