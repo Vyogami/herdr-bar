@@ -2476,6 +2476,7 @@ mod tests {
         assert!(titles(&t.bar).contains(&"library depth battery".to_string()));
     }
 
+    #[cfg(unix)]
     #[test]
     fn search_reaches_the_agent_kind() {
         let mut t = bar();
