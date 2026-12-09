@@ -2,8 +2,8 @@
 //!
 //! Read from `$HERDR_PLUGIN_CONFIG_DIR/config.json`. Unknown keys are ignored,
 //! and a broken file falls back to defaults instead of taking the bar down.
-//! Values keep their JSON type where the Python release tested identity
-//! (`preview is True`), so a config means exactly what it used to.
+//! Values keep their JSON type where the Python release tested identity,
+//! so a config means exactly what it used to.
 
 use crate::app::{known_scope, SCOPES};
 use crate::launch::PREFIX_TARGET;
@@ -13,7 +13,6 @@ use std::path::PathBuf;
 
 #[derive(Clone, Debug)]
 pub struct Config {
-    pub preview: Value,
     pub mouse: bool,
     pub agent_icons: Value,
     pub icons: Value,
@@ -163,7 +162,6 @@ impl Config {
         };
         let actions = get("actions").map(|v| v.is_true()).unwrap_or(false);
         Config {
-            preview: or("preview", Value::str("auto")),
             mouse: get("mouse").map(|v| v.truthy()).unwrap_or(true),
             agent_icons: or("agent_icons", Value::str("auto")),
             icons: or("icons", Value::str("unicode")),
@@ -238,19 +236,6 @@ impl Config {
             Some(Value::Dict(map)) => Config::from_values(&map),
             _ => Config::default(),
         }
-    }
-
-    /// Whether the preview is showing before anyone presses ^o.
-    pub fn preview_starts_on(&self) -> bool {
-        !self.preview.is_false()
-    }
-
-    /// Whether the popup is wide enough to split a preview column off it.
-    pub fn fits_preview(&self, available_width: isize, chosen: bool) -> bool {
-        if chosen || self.preview.is_true() || self.preview.is_false() {
-            return available_width >= 60;
-        }
-        available_width >= 98
     }
 
     pub fn wants_workspaces(&self, workspace_count: usize) -> bool {

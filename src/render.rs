@@ -8,10 +8,10 @@
 
 use crate::age::format_age;
 use crate::icons;
-use crate::items::{Item, KIND_ACTION, KIND_SPACE};
+use crate::items::{Item, KIND_SPACE};
 use crate::pyos;
 use crate::pystr;
-use crate::textutil::{display_width, pad, truncate, truncate_middle, window_positions};
+use crate::textutil::{display_width, pad, truncate, window_positions};
 use crate::theme::{Theme, BOLD, RESET, UNDERLINE};
 use std::collections::BTreeMap;
 
@@ -19,18 +19,12 @@ pub const PROMPT: &str = "❯";
 pub const SELECTED_BAR: &str = "▌";
 pub const SCROLL_TRACK: &str = "│";
 pub const SCROLL_THUMB: &str = "┃";
-pub const SEPARATOR: &str = " │ ";
 
 /// Cells between row columns.
 const COLUMN_GAP: isize = 2;
 /// The age text, right-aligned: `2h04m`, `3d`.
 const AGE_WIDTH: isize = 5;
 
-pub const DETAIL_SEP: &str = " — ";
-pub const MIN_DETAIL: isize = 6;
-pub const MIN_LIST: isize = 46;
-pub const PREVIEW_MIN: isize = 28;
-pub const PREVIEW_MAX: isize = 56;
 
 /// Where a row sits in the `"layout": "tree"` list.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -73,24 +67,17 @@ pub struct Layout {
     pub footer: bool,
     pub inner_width: isize,
     pub list_width: isize,
-    pub preview_width: isize,
 }
 
-pub fn compute_layout(width: isize, height: isize, preview: bool) -> Layout {
+pub fn compute_layout(width: isize, height: isize) -> Layout {
     let rules = height >= 8;
     let footer = height >= 6;
     let list_top = if rules { 2 } else { 1 };
     let chrome = list_top + if rules && footer { 2 } else if footer { 1 } else { 0 };
     let list_height = (height - chrome).max(1);
     let inner = (width - 2).max(1);
-    let mut preview_width = 0;
-    let mut list_width = inner;
-    let separator = pystr::len(SEPARATOR) as isize;
-    if preview && inner >= PREVIEW_MIN + MIN_LIST + separator {
-        preview_width = PREVIEW_MAX.min(PREVIEW_MIN.max(inner / 3));
-        list_width = inner - preview_width - separator;
-    }
-    Layout { list_top, list_height, rules, footer, inner_width: inner, list_width, preview_width }
+    let list_width = inner;
+    Layout { list_top, list_height, rules, footer, inner_width: inner, list_width }
 }
 
 #[derive(Clone, Debug)]
@@ -600,100 +587,6 @@ pub fn render_empty_state(theme: &Theme, width: isize, query: &str, has_items: b
     lines
 }
 
-pub fn render_preview(
-    theme: &Theme,
-    item: Option<&Item>,
-    lines: &[String],
-    width: isize,
-    height: isize,
-    loading: bool,
-) -> Vec<String> {
-    if height <= 0 || width <= 0 {
-        return Vec::new();
-    }
-    let Some(item) = item else { return vec![String::new(); height as usize] };
-    if item.kind == KIND_ACTION {
-        return render_action_preview(theme, item, width, height);
-    }
-    let mut out: Vec<String> = Vec::new();
-    let mut header = vec![Segment::bold("text", truncate(&item.title, width), true)];
-    let room = width - plain_width(&header) - display_width(DETAIL_SEP) as isize;
-    if !item.detail.is_empty() && room >= MIN_DETAIL {
-        header.push(Segment::new("unknown", DETAIL_SEP));
-        header.push(Segment::new("muted", truncate(&item.detail, room)));
-    }
-    out.push(segments_to_text(theme, &header, ""));
-    let subtitle = if !item.subtitle.is_empty() { &item.subtitle } else { &item.workspace_label };
-    out.push(if !subtitle.is_empty() {
-        segments_to_text(theme, &[Segment::new("muted", truncate_middle(subtitle, width))], "")
-    } else {
-        String::new()
-    });
-    out.push(segments_to_text(theme, &[Segment::new("unknown", "─".repeat(width as usize))], ""));
-
-    let body_height = height - out.len() as isize;
-    if body_height <= 0 {
-        out.truncate(height as usize);
-        return out;
-    }
-    let body: Vec<String> = if loading && lines.is_empty() {
-        vec!["…".into()]
-    } else if lines.is_empty() {
-        vec!["no output yet".into()]
-    } else {
-        let skip = lines.len().saturating_sub(body_height as usize);
-        lines[skip..].to_vec()
-    };
-    for _ in 0..(body_height - body.len() as isize).max(0) {
-        out.push(String::new());
-    }
-    let skip = body.len().saturating_sub(body_height as usize);
-    for line in &body[skip..] {
-        out.push(segments_to_text(theme, &[Segment::new("muted", truncate(line, width))], ""));
-    }
-    out.truncate(height as usize);
-    out
-}
-
-/// An action has nothing to tail: its name, the id a keybinding would use,
-/// and what it says it does, from the top.
-fn render_action_preview(theme: &Theme, item: &Item, width: isize, height: isize) -> Vec<String> {
-    let qualified = item.plugin_action.as_ref().map(|(plugin, action)| format!("{}.{}", plugin, action)).unwrap_or_default();
-    let mut out = vec![
-        segments_to_text(theme, &[Segment::bold("text", truncate(&item.title, width), true)], ""),
-        segments_to_text(theme, &[Segment::new("muted", truncate_middle(&qualified, width))], ""),
-        segments_to_text(theme, &[Segment::new("unknown", "─".repeat(width as usize))], ""),
-    ];
-    let body = if item.detail.is_empty() { vec!["no description".to_string()] } else { wrap(&item.detail, width) };
-    for line in body {
-        out.push(segments_to_text(theme, &[Segment::new("muted", truncate(&line, width))], ""));
-    }
-    out.resize(height as usize, String::new());
-    out
-}
-
-/// `text` in lines of at most `width` columns, broken between words where
-/// it can be.
-fn wrap(text: &str, width: isize) -> Vec<String> {
-    let width = width.max(1) as usize;
-    let mut lines: Vec<String> = Vec::new();
-    let mut line = String::new();
-    for word in text.split_whitespace() {
-        if !line.is_empty() && display_width(&line) + 1 + display_width(word) > width {
-            lines.push(std::mem::take(&mut line));
-        }
-        if !line.is_empty() {
-            line.push(' ');
-        }
-        line.push_str(word);
-        // A word wider than the line goes on its own and gets truncated.
-    }
-    if !line.is_empty() {
-        lines.push(line);
-    }
-    lines
-}
-
 /// Row index -> scrollbar glyph for the visible window.
 pub fn scrollbar_column(total: isize, visible: isize, offset: isize, height: isize) -> BTreeMap<isize, &'static str> {
     let mut marks = BTreeMap::new();
@@ -766,24 +659,8 @@ mod tests {
     // -- LayoutTest ---------------------------------------------------------
 
     #[test]
-    fn preview_only_appears_when_there_is_room() {
-        let narrow = compute_layout(70, 20, true);
-        let wide = compute_layout(140, 20, true);
-        assert_eq!(narrow.preview_width, 0);
-        assert!(wide.preview_width > 0);
-        assert_eq!(wide.list_width + wide.preview_width + 3, wide.inner_width);
-    }
-
-    #[test]
-    fn disabled_preview_gives_the_list_everything() {
-        let layout = compute_layout(140, 20, false);
-        assert_eq!(layout.preview_width, 0);
-        assert_eq!(layout.list_width, layout.inner_width);
-    }
-
-    #[test]
     fn tiny_popups_still_render_a_list() {
-        let layout = compute_layout(20, 3, true);
+        let layout = compute_layout(20, 3);
         assert!(layout.list_height >= 1);
         assert!(!layout.rules);
     }
@@ -915,7 +792,7 @@ mod tests {
     }
 
     #[test]
-    fn rows_show_the_folder_and_trim_branding_without_changing_the_preview() {
+    fn rows_show_the_folder_and_trim_branding_() {
         let mut item = items().remove(0);
         item.title = "Retry - part 2 - GitHub".into();
         item.detail = "Long task summary".into();
@@ -925,8 +802,6 @@ mod tests {
         for hidden in ["GitHub", "/Users", &item.detail] {
             assert!(!plain.contains(hidden));
         }
-        let preview = strip_ansi(&render_preview(&theme(), Some(&item), &[], 80, 5, false).join("\n"));
-        assert!(preview.contains(&item.title) && preview.contains(&item.subtitle) && preview.contains(&item.detail));
     }
 
     #[test]

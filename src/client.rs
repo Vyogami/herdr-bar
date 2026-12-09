@@ -5,7 +5,7 @@
 //! * the socket at `HERDR_SOCKET_PATH` -- one request per connection,
 //!   newline-delimited JSON. A Unix socket on POSIX; on Windows the named
 //!   pipe Herdr serves under the same name. Used for the hot paths
-//!   (`session.snapshot` on every refresh, `pane.read` for the preview).
+//!   (`session.snapshot` on every refresh, `pane.process_info` for running times).
 //! * the `herdr` CLI at `HERDR_BIN_PATH` -- portable, works when the socket
 //!   is missing. Used as the automatic fallback for everything else.
 
@@ -283,21 +283,6 @@ impl HerdrClient {
         }
         previous.clear();
         self.snapshot().map(Some)
-    }
-
-    pub fn read_pane(&mut self, pane_id: &str, lines: i64, source: &str) -> Result<String> {
-        let count = lines.to_string();
-        let result = self.call(
-            "pane.read",
-            dict(&[("pane_id", Value::str(pane_id)), ("source", Value::str(source)), ("lines", Value::Int(lines as i128))]),
-            &["pane", "read", pane_id, "--source", source, "--lines", &count],
-        )?;
-        if let Some(Value::Dict(read)) = result.get("read") {
-            if let Some(Value::Str(text)) = read.get("text") {
-                return Ok(text.clone());
-            }
-        }
-        Ok(String::new())
     }
 
     pub fn process_info(&mut self, pane_id: &str) -> Result<Value> {
@@ -715,10 +700,6 @@ mod tests {
             Some("session.snapshot") => {
                 dict(&[("type", Value::str("session_snapshot")), ("snapshot", testutil::snapshot())])
             }
-            Some("pane.read") => dict(&[
-                ("type", Value::str("pane_read")),
-                ("read", dict(&[("text", Value::str("hello\nworld"))])),
-            ]),
             _ => dict(&[("type", Value::str("ok"))]),
         };
         Some(dict(&[("id", id), ("result", result)]))
@@ -744,20 +725,6 @@ mod tests {
         let snapshot = client.snapshot().unwrap();
         assert_eq!(snapshot.get("tabs").list_or_empty().len(), 8);
         assert_eq!(requests.lock().unwrap()[0].get("method"), &Value::str("session.snapshot"));
-        let _ = std::fs::remove_file(&path);
-    }
-
-    #[test]
-    fn pane_read_sends_the_documented_params() {
-        let _env = testutil::env_lock();
-        let path = testutil::socket_path();
-        let requests = serve(&path, ok);
-        let mut client = client(&path, "/nonexistent");
-        assert_eq!(client.read_pane("w1:p1", 12, "visible").unwrap(), "hello\nworld");
-        assert_eq!(
-            requests.lock().unwrap()[0].get("params"),
-            &params(r#"{"pane_id": "w1:p1", "source": "visible", "lines": 12}"#)
-        );
         let _ = std::fs::remove_file(&path);
     }
 

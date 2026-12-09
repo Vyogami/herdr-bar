@@ -113,8 +113,3 @@ pub fn snapshot() -> Value {
 pub fn pane_ages() -> Value {
     fixtures().get("pane_ages").clone()
 }
-
-/// `tests/fixtures.py`'s `PREVIEW_TEXT`.
-pub fn preview_text() -> String {
-    fixtures().get("preview_text").as_str().unwrap_or("").to_string()
-}

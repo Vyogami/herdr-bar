@@ -11,7 +11,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 /// Requests that only read; compared as a set, not a sequence.
-pub const READS: [&str; 5] = ["session.snapshot", "pane.read", "pane.process_info", "plugin.list", "events.subscribe"];
+pub const READS: [&str; 4] = ["session.snapshot", "pane.process_info", "plugin.list", "events.subscribe"];
 
 pub struct State {
     pub data: Value,
@@ -26,7 +26,6 @@ struct Shared {
     subscribers: Mutex<Vec<UnixStream>>,
     plugin_root: String,
     plugins: Option<Value>,
-    preview: String,
     pane_pids: Value,
 }
 
@@ -60,7 +59,6 @@ impl Herdr {
             subscribers: Mutex::new(Vec::new()),
             plugin_root: plugin_root.to_string(),
             plugins,
-            preview: machine.get("preview_text").as_str().unwrap_or("").to_string(),
             pane_pids: machine.get("pane_pids").clone(),
         });
         let accept = {
@@ -105,12 +103,12 @@ impl Herdr {
         self.with_state(|s| s.log.iter().filter(|(m, _)| !READS.contains(&m.as_str())).count())
     }
 
-    /// Distinct pane reads, sorted by their `json.dumps(sort_keys=True)`.
+    /// Distinct process readings, sorted by their `json.dumps(sort_keys=True)`.
     pub fn reads(&self) -> Vec<Value> {
         let mut seen: Vec<String> = self.with_state(|s| {
             s.log
                 .iter()
-                .filter(|(m, _)| m == "pane.read" || m == "pane.process_info")
+                .filter(|(m, _)| m == "pane.process_info")
                 .map(|(m, p)| pyjson::dumps(&Value::List(vec![Value::str(m.clone()), p.clone()]), true))
                 .collect()
         });
@@ -176,7 +174,6 @@ fn serve(shared: &Shared, mut conn: UnixStream) {
 fn answer(shared: &Shared, data: &mut Value, method: &str, params: &Value) -> Vec<u8> {
     match method {
         "session.snapshot" => encode(obj("snapshot", data.clone())),
-        "pane.read" => encode(obj("read", obj("text", Value::str(shared.preview.clone())))),
         "pane.process_info" => {
             let pid = params.get("pane_id").as_str().map(|p| shared.pane_pids.get(p).clone()).unwrap_or(Value::Null);
             let info = if pid.truthy() { obj("shell_pid", pid) } else { Value::Dict(Map::new()) };

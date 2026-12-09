@@ -137,6 +137,7 @@ pub fn truncate_with(text: &str, width: isize, ellipsis: &str) -> String {
 }
 
 /// Keep both ends of a path-like string when it does not fit.
+#[cfg(test)]
 pub fn truncate_middle(text: &str, width: isize) -> String {
     let ellipsis = "…";
     if width <= 0 {

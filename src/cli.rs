@@ -103,7 +103,6 @@ fn doctor(client: &mut HerdrClient, config: &Config) -> i32 {
         "state            {}",
         state_path().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| "(no HERDR_PLUGIN_STATE_DIR)".into())
     ));
-    lines.push(format!("preview          {}", pyjson::py_str(&config.preview)));
     lines.push(format!("refresh          {}ms", config.refresh_ms));
     lines.push(format!("stdin is a tty   {}", if isatty(0) { "yes" } else { "no" }));
     let snapshot = match client.snapshot() {

@@ -10,7 +10,6 @@
   "w2:p1": 480.0,
   "w2:p2": 3300.0
  },
- "preview_text": "● Ready · pacebeats\n  Capacity: 0/32 · new sessions run in an isolated worktree\n\n> the cards still read as meaningless, can you look at the copy?\n\n⏺ Reading src/components/WeekCards.tsx …\n  Found 3 call sites that render the summary string.\n",
  "snapshot": {
   "agents": [
    {

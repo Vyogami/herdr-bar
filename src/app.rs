@@ -60,8 +60,6 @@ fn scope_label(scope: &str) -> &'static str {
 }
 
 pub const TITLE_BONUS: i64 = 40;
-pub const PREVIEW_DEBOUNCE: f64 = 0.07;
-pub const PREVIEW_TTL: f64 = 1.5;
 pub const ESC_TIMEOUT: f64 = 0.04;
 pub const STATUS_TTL: f64 = 2.5;
 
@@ -217,9 +215,6 @@ pub struct Bar {
     pub scope: &'static str,
     pub selected: usize,
     pub offset: usize,
-    pub preview_enabled: bool,
-    pub preview_chosen: bool,
-    preview_showing: bool,
     pub current_key: Option<String>,
     pub current_title: String,
     pub status: Option<String>,
@@ -237,8 +232,6 @@ pub struct Bar {
     prefix_help: Option<usize>,
     /// Herdr's answer the pool was last built from (see `snapshot_since`).
     snapshot_answer: Vec<u8>,
-    preview_cache: HashMap<String, (f64, Vec<String>)>,
-    preview_pending: Option<(String, f64)>,
     ages: HashMap<String, Option<(f64, f64)>>,
     age_queue: Vec<String>,
     last_refresh: f64,
@@ -252,7 +245,6 @@ pub struct Bar {
 impl Bar {
     pub fn new(client: HerdrClient, config: Config, recents: Recents, mut theme: Theme) -> Bar {
         theme.agent_icons = config.agent_icons.as_str() == Some("font");
-        let preview = config.preview_starts_on();
         let scope = config.scope;
         Bar {
             client,
@@ -278,9 +270,6 @@ impl Bar {
             scope,
             selected: 0,
             offset: 0,
-            preview_enabled: preview,
-            preview_chosen: false,
-            preview_showing: preview,
             current_key: None,
             current_title: String::new(),
             status: None,
@@ -294,8 +283,6 @@ impl Bar {
             settings: None,
             prefix_help: None,
             snapshot_answer: Vec::new(),
-            preview_cache: HashMap::new(),
-            preview_pending: None,
             ages: HashMap::new(),
             age_queue: Vec::new(),
             last_refresh: 0.0,
@@ -973,12 +960,7 @@ impl Bar {
     pub fn handle_key(&mut self, name: &str) -> Option<Outcome> {
         match name {
             "esc" => {
-                if self.preview_showing {
-                    self.preview_enabled = false;
-                    self.preview_chosen = true;
-                    self.preview_showing = false;
-                    self.dirty = true;
-                } else if !self.query.is_empty() {
+                if !self.query.is_empty() {
                     self.set_query(String::new(), None);
                 } else if self.scope != "all" {
                     self.use_scope("all");
@@ -1058,14 +1040,6 @@ impl Bar {
                 self.set_query(String::new(), None);
             }
             "ctrl+w" => self.delete_word(),
-            "ctrl+o" => {
-                // Flip what is on screen, not a hidden wish: in a popup too
-                // narrow for "auto" the preview is off even though it is
-                // enabled, and one press should bring it up.
-                self.preview_enabled = !self.preview_showing;
-                self.preview_chosen = true;
-                self.dirty = true;
-            }
             "ctrl+r" => self.request_rename(),
             "ctrl+f" => self.request_folder(),
             _ => {}
@@ -1432,44 +1406,6 @@ impl Bar {
         None
     }
 
-    // -- preview ------------------------------------------------------------
-
-    fn preview_lines(&mut self, item: Option<usize>) -> (Vec<String>, bool) {
-        let Some(index) = item else { return (Vec::new(), false) };
-        let item = &self.pool[index];
-        let Some(pane_id) = item.pane_id.clone().filter(|p| !p.is_empty()) else { return (Vec::new(), false) };
-        if item.kind == KIND_SPACE {
-            return (Vec::new(), false);
-        }
-        let cached = self.preview_cache.get(&pane_id);
-        let now = monotonic();
-        if let Some((taken, lines)) = cached {
-            if now - taken < PREVIEW_TTL {
-                return (lines.clone(), false);
-            }
-        }
-        let lines = cached.map(|(_, lines)| lines.clone()).unwrap_or_default();
-        if self.preview_pending.as_ref().map(|(p, _)| *p != pane_id).unwrap_or(true) {
-            self.preview_pending = Some((pane_id, now + PREVIEW_DEBOUNCE));
-        }
-        (lines, true)
-    }
-
-    fn pump_preview(&mut self, height: isize) {
-        let Some((pane_id, due)) = self.preview_pending.clone() else { return };
-        if monotonic() < due {
-            return;
-        }
-        self.preview_pending = None;
-        let text = self.client.read_pane(&pane_id, height.max(4) as i64, "visible").unwrap_or_default();
-        let mut lines: Vec<String> = pystr::splitlines(&text).iter().map(|line| sanitize(line, " ")).collect();
-        while lines.last().map(|l| pystr::strip(l).is_empty()).unwrap_or(false) {
-            lines.pop();
-        }
-        self.preview_cache.insert(pane_id, (monotonic(), lines));
-        self.dirty = true;
-    }
-
     // -- running time -------------------------------------------------------
 
     /// How long the row's process has been up, queueing a first reading.
@@ -1544,13 +1480,7 @@ impl Bar {
 
     /// The rows of one frame at this size, before painting.
     fn compose(&mut self, width: isize, height: isize) -> Vec<String> {
-        let preview_on = self.prefix_help.is_none() && self.launch.is_none() && self.worktree.is_none() && self.settings.is_none() && self.preview_enabled
-            && self.config.fits_preview((width - 2).max(0), self.preview_chosen);
-        let layout = compute_layout(width, height, preview_on);
-        self.preview_showing = layout.preview_width != 0;
-        if !self.preview_showing {
-            self.preview_pending = None;
-        }
+        let layout = compute_layout(width, height);
         self.list_top = layout.list_top;
         self.list_height = layout.list_height;
         self.scroll_into_view(layout.list_height);
@@ -1612,20 +1542,6 @@ impl Bar {
             rows.push(format!(" {}", render::render_rule(&self.theme, layout.inner_width, rule_role)));
         }
 
-        let selected = if self.rows.is_empty() { None } else { Some(self.rows[self.selected].item) };
-        let mut preview_body: Vec<String> = Vec::new();
-        if layout.preview_width != 0 {
-            let (lines, loading) = self.preview_lines(selected);
-            preview_body = render::render_preview(
-                &self.theme,
-                selected.map(|i| &self.pool[i]),
-                &lines,
-                layout.preview_width,
-                layout.list_height,
-                loading,
-            );
-        }
-
         let list_body = if let Some(selected) = self.prefix_help {
             self.prefix_rows(selected, &layout)
         } else if let Some(panel) = self.settings.as_mut() {
@@ -1639,14 +1555,7 @@ impl Bar {
         };
         for index in 0..layout.list_height.max(0) as usize {
             let left = list_body.get(index).map(|s| s.as_str()).unwrap_or("");
-            if layout.preview_width != 0 {
-                let right = preview_body.get(index).map(|s| s.as_str()).unwrap_or("");
-                let left = pad(left, layout.list_width);
-                let separator = self.theme.paint("unknown", render::SEPARATOR);
-                rows.push(format!(" {}{}{}", left, separator, right));
-            } else {
-                rows.push(format!(" {}", left));
-            }
+            rows.push(format!(" {}", left));
         }
 
         if layout.footer {
@@ -1841,8 +1750,7 @@ impl Bar {
             ("⇥", "scope"),
             (if self.query.is_empty() && self.scope == "all" { "⌫" } else { "⌦" }, "close"),
             if kind == KIND_HISTORY { ("^f", "folder") } else { ("^r", "rename") },
-            ("^o", "preview"),
-            ("esc", if self.preview_showing || !self.query.is_empty() || self.scope != "all" { "back" } else { "quit" }),
+            ("esc", if !self.query.is_empty() || self.scope != "all" { "back" } else { "quit" }),
         ];
         let sort = format!("{} {}", if self.history_by_name { "name" } else { "date" }, if self.history_by_name != self.history_reversed { "↑" } else { "↓" });
         let sort_label = format!("sort {sort}");
@@ -1921,7 +1829,6 @@ impl Bar {
                 self.dirty = true;
             }
             if !appearance_pending || now >= appearance_deadline {
-                self.pump_preview(self.list_height);
                 self.pump_ages();
             }
             if self.status.as_deref().map(|s| !s.is_empty()).unwrap_or(false) && now >= self.status_until {
@@ -2032,9 +1939,6 @@ impl Bar {
             return 0.0;
         }
         let mut deadline = self.last_refresh + self.config.refresh_ms as f64 / 1000.0;
-        if let Some((_, due)) = &self.preview_pending {
-            deadline = deadline.min(*due);
-        }
         if let Some(escape) = escape_deadline {
             deadline = deadline.min(escape);
         }
@@ -2172,27 +2076,9 @@ mod tests {
     }
 
     #[test]
-    fn false_hides_the_preview_to_begin_with() {
-        let config = config_of(&[("preview", Value::Bool(false))]);
-        assert!(!config.preview_starts_on());
-        assert!(config.fits_preview(120, true));
-    }
-
-    #[test]
-    fn auto_waits_for_a_wide_popup_unless_asked() {
-        let config = Config::default();
-        assert!(config.preview_starts_on());
-        assert!(!config.fits_preview(88, false));
-        assert!(config.fits_preview(88, true));
-        assert!(config.fits_preview(120, false));
-    }
-
-    #[test]
-    fn true_keeps_the_preview_in_narrower_popups() {
-        let config = config_of(&[("preview", Value::Bool(true))]);
-        assert!(config.preview_starts_on());
-        assert!(config.fits_preview(70, false));
-        assert!(!config.fits_preview(40, false));
+    fn a_leftover_preview_key_is_ignored() {
+        let config = config_of(&[("preview", Value::Bool(true)), ("refresh_ms", Value::Int(900))]);
+        assert_eq!(config.refresh_ms, 900);
     }
 
     fn config_of(entries: &[(&str, Value)]) -> Config {
@@ -2281,12 +2167,6 @@ mod tests {
                     return err("herdr is not running");
                 }
                 result.insert("snapshot", state.snapshot.clone());
-            }
-            "pane.read" => {
-                state.calls.push(vec!["read".into(), s(&params, "pane_id")]);
-                let mut read = Map::new();
-                read.insert("text", Value::str(testutil::preview_text()));
-                result.insert("read", Value::Dict(read));
             }
             "pane.process_info" => {
                 let pane = s(&params, "pane_id");
@@ -2800,7 +2680,7 @@ mod tests {
     #[test]
     fn tree_rows_draw_branches_and_bare_headings() {
         let mut t = tree_bar();
-        let layout = compute_layout(100, 30, false);
+        let layout = compute_layout(100, 30);
         let lines: Vec<String> = t.bar.list_rows(&layout).iter().map(|line| crate::textutil::strip_ansi(line)).collect();
         let header = lines.iter().find(|line| line.contains("pacebeats")).unwrap();
         assert!(!header.contains("├─") && !header.contains("space"), "{header}");
@@ -2833,7 +2713,7 @@ mod tests {
     fn tree_rows_keep_the_list_width() {
         let mut t = tree_bar();
         for width in (40..140).step_by(7) {
-            let layout = compute_layout(width, 30, false);
+            let layout = compute_layout(width, 30);
             let widths: Vec<usize> = t.bar.list_rows(&layout).iter().take(t.bar.rows.len()).map(|line| crate::textutil::visible_width(line)).collect();
             assert!(widths.iter().all(|w| *w == widths[0]), "width {width}: {widths:?}");
             assert!(t.bar.rows.iter().any(|row| row.tree == Tree::Last));
@@ -3417,14 +3297,10 @@ esac
 
     #[cfg(unix)]
     #[test]
-    fn escape_hides_preview_then_clears_query_and_scope_before_quitting() {
+    fn escape_clears_query_and_scope_before_quitting() {
         let mut t = bar();
         assert_eq!(press(&mut t.bar, &[b"\r"]), Some("confirm"));
         press(&mut t.bar, &[b"@retry"]);
-        t.bar.compose(120, 22);
-        assert!(t.bar.preview_showing);
-        assert_eq!(escape(&mut t.bar), None);
-        assert!(!t.bar.preview_showing && !t.bar.preview_enabled);
         assert_eq!((&*t.bar.query, t.bar.scope), ("retry", "agent"));
         assert_eq!(escape(&mut t.bar), None);
         assert_eq!((&*t.bar.query, t.bar.scope), ("", "agent"));
@@ -3463,24 +3339,6 @@ esac
         let mut t = bar();
         t.bar.set_query("zzzqqq".into(), None);
         assert_eq!(press(&mut t.bar, &[b"\r"]), None);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn preview_toggle() {
-        let mut t = bar();
-        let before = t.bar.preview_enabled;
-        press(&mut t.bar, &[b"\x0f"]);
-        assert_ne!(before, t.bar.preview_enabled);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn preview_false_is_a_starting_point_not_a_lock() {
-        let mut t = bar_with(testutil::snapshot(), config_of(&[("preview", Value::Bool(false))]), Recents::new(None));
-        assert!(!t.bar.preview_enabled);
-        press(&mut t.bar, &[b"\x0f"]);
-        assert!(t.bar.preview_enabled);
     }
 
     // -- MouseTest --------------------------------------------------------------
@@ -4306,51 +4164,16 @@ esac
         assert!(t.fake.calls("age").is_empty());
     }
 
-    // -- PreviewTest ------------------------------------------------------------
-
-    #[cfg(unix)]
-    #[test]
-    fn preview_is_debounced_then_cached() {
-        let mut t = bar();
-        let item = t.bar.items().iter().position(|i| i.pane_id.is_some()).unwrap();
-        let pane_id = t.bar.pool[item].pane_id.clone().unwrap();
-        let (lines, loading) = t.bar.preview_lines(Some(item));
-        assert!(loading);
-        assert!(lines.is_empty());
-        t.bar.preview_pending = Some((pane_id, 0.0));
-        t.bar.pump_preview(10);
-        let (lines, loading) = t.bar.preview_lines(Some(item));
-        assert!(!loading);
-        assert!(lines.join("\n").contains("Ready"));
-        t.bar.pump_preview(10);
-        assert_eq!(t.fake.calls("read").len(), 1);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn workspace_rows_have_no_preview() {
-        let mut t = bar();
-        let item = item_index(&t.bar, |i| i.kind == KIND_SPACE);
-        let (lines, loading) = t.bar.preview_lines(Some(item));
-        assert!(lines.is_empty());
-        assert!(!loading);
-    }
-
     // -- frames (tests/test_render.py's draw() helper) -----------------------
 
     #[cfg(unix)]
     const SIZES: &[(isize, isize)] =
         &[(40, 6), (56, 8), (72, 10), (80, 24), (96, 12), (110, 20), (140, 30), (200, 40), (30, 5), (24, 4)];
 
-    /// One draw, then the preview and running times the loop would fetch.
+    /// One draw, then the running times the loop would fetch.
     #[cfg(unix)]
     fn settle(bar: &mut Bar, width: isize, height: isize) {
         bar.compose(width, height);
-        if let Some((pane, _)) = bar.preview_pending.clone() {
-            bar.preview_pending = Some((pane, 0.0)); // skip the debounce
-        }
-        let height = bar.list_height;
-        bar.pump_preview(height);
         while !bar.age_queue.is_empty() {
             bar.pump_ages();
         }
@@ -4512,42 +4335,6 @@ esac
 
     #[cfg(unix)]
     #[test]
-    fn preview_shows_pane_output() {
-        assert!(draw(140, 20, "").rows.join("\n").contains("Ready"));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn preview_false_hides_the_preview_but_ctrl_o_brings_it_back() {
-        let hidden = || config_of(&[("preview", Value::Bool(false))]);
-        assert!(!frame(140, 20, "", "all", hidden(), false, b"").rows.join("\n").contains("Ready"));
-        assert!(frame(140, 20, "", "all", hidden(), false, b"\x0f").rows.join("\n").contains("Ready"));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn ctrl_o_opens_the_preview_in_a_popup_auto_thinks_is_too_narrow() {
-        assert!(!draw(90, 20, "").rows.join("\n").contains("Ready"));
-        assert!(frame(90, 20, "", "all", default_config(), false, b"\x0f").rows.join("\n").contains("Ready"));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn automatic_preview_starts_at_100_columns_but_true_can_open_it_earlier() {
-        assert!(!draw(99, 20, "").rows.join("\n").contains("Ready"));
-        assert!(draw(100, 20, "").rows.join("\n").contains("Ready"));
-        let enabled = config_of(&[("preview", Value::Bool(true))]);
-        assert!(frame(99, 20, "", "all", enabled, false, b"").rows.join("\n").contains("Ready"));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn ctrl_o_hides_a_preview_that_is_showing() {
-        assert!(!frame(140, 20, "", "all", default_config(), false, b"\x0f").rows.join("\n").contains("Ready"));
-    }
-
-    #[cfg(unix)]
-    #[test]
     fn empty_state_when_nothing_matches() {
         assert!(draw(110, 20, "zzzqqq").rows.join("\n").contains("no matches"));
     }
@@ -4652,9 +4439,6 @@ esac
         let row = plain.lines().find(|line| line.contains("Open servers")).expect("action row");
         assert!(row.contains("›"), "{}", row);
         assert!(row.contains("herdr-servers"), "{}", row);
-        // The preview: the id a keybinding would use, then the description.
-        assert!(plain.contains("herdr-servers.open"), "{}", plain);
-        assert!(plain.contains("Every dev server running"), "{}", plain);
         let footer = crate::textutil::strip_ansi(rows.last().unwrap());
         assert!(footer.contains("> actions"));
         t.bar.insert("open servers", false);
