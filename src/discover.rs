@@ -234,6 +234,7 @@ mod tests {
         Settings { roots: vec![PathBuf::from(root)], depth, ignore: vec!["node_modules".into()] }
     }
 
+    #[cfg(unix)]
     #[test]
     fn scan_finds_repos_and_worktrees_without_descending_or_ignored_dirs() {
         let (_dir, root) = tree();

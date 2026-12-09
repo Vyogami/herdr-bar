@@ -654,6 +654,7 @@ mod tests {
         assert_eq!(names("docs")[0], "docs");
     }
 
+    #[cfg(unix)]
     #[test]
     fn recent_folders_lead_and_are_not_repeated() {
         let (_dir, home) = home();
