@@ -13,9 +13,12 @@ Vyogami fork, standalone from upstream `jeffarese/herdr-bar` 0.14.0.
 
 ## Unreleased
 
+- Remove the preview column and its `preview` setting and `ctrl+o` key; the
+  list now uses the full popup width. A leftover `preview` key in
+  `config.json` is ignored.
+
 - Add `"layout": "tree"` (#33), which groups the rows under their workspace
-  with `├─`/`└─` branches, as Herdr's Go to picker does, while keeping the
-  preview. Groups follow Herdr's workspace order, or their best match while
+  with `├─`/`└─` branches, as Herdr's Go to picker does. Groups follow Herdr's workspace order, or their best match while
   searching; rows keep Herdr's tab order inside a group. The bar still opens
   on the row the flat list would put first, so Enter goes to the same place in
   both layouts. Headings added for context are not counted as matches. The

@@ -39,7 +39,7 @@
     "tab_count": 4,
     "pane_count": 5,
     "worktree": {
-     "branch": "feat/preview-tail"
+     "branch": "feat/batch-reads"
     }
    }
   ],
@@ -173,7 +173,7 @@
    {
     "tab_id": "w3:t1",
     "workspace_id": "w3",
-    "label": "Tail the preview through the socket",
+    "label": "Batch the socket reads",
     "number": 1,
     "agent_status": "working",
     "pane_count": 1,
@@ -348,7 +348,7 @@
     "focused": false,
     "agent": "claude",
     "agent_status": "working",
-    "title": "Tail the preview through the socket"
+    "title": "Batch the socket reads"
    },
    {
     "pane_id": "w3:p2",
@@ -489,7 +489,7 @@
     "focused": false,
     "agent": "claude",
     "agent_status": "working",
-    "terminal_title_stripped": "Tail the preview through the socket"
+    "terminal_title_stripped": "Batch the socket reads"
    },
    {
     "pane_id": "w3:p2",
@@ -538,33 +538,5 @@
   "w3:p2": 2820,
   "w3:p3": 12,
   "w3:p4": 4680
- },
- "previews": {
-  "w1:p1": "▲ dev server · http://localhost:3000\n  ✓ ready in 1.4s\n\n  ○ compiling /invoices/[id] ...\n  ✓ compiled /invoices/[id] in 812ms (1918 modules)\n  GET /invoices/inv_8842 200 in 94ms\n",
-  "w1:p2": "● Working · atlas\n  Capacity: 3/32 · 4m 12s\n\n> the empty state flashes before the rows land\n\n⏺ Editing src/components/InvoiceSkeleton.tsx\n  Holding the skeleton until the query settles.\n",
-  "w1:p3": "● Working · atlas\n  Capacity: 3/32 · 40s\n\n> does the receipt email still say \"no charges\"?\n\n⏺ Reading src/email/ReceiptSummary.tsx …\n  Two branches render the empty copy. Checking both.\n",
-  "w1:p4": "◉ Needs you · atlas/web\n  Waiting on input · 2m 08s\n\n⏺ The checkout summary is assembled in three places.\n\n  Do you want one shared formatter, or copy tuned\n  per surface? (1) shared  (2) per surface\n",
-  "w1:p5": "● Done · search\n  Finished · 6m 51s\n\n⏺ Rebuilt the index with the new analyzer chain.\n  12 files changed, 318 insertions(+), 44 deletions(-)\n\n  All 84 tests pass. Ready for review.\n",
-  "w1:p6": "14:02:11  INFO   sync.pull   invoices=18 window=7d\n14:02:11  INFO   cache.get   miss key=inv:2026-07\n14:02:12  WARN   db.query    slow query 812ms\n14:02:12  INFO   billing     totals recomputed account=1\n14:02:13  INFO   http        GET /api/invoices 200 94ms\n",
-  "w1:p7": "● Working · atlas\n  Capacity: 3/32 · 1m 33s\n\n> the per-key limit is too low for batch importers\n\n⏺ Rewriting the bucket table in lib/ratelimit.ts\n  Adding a burst allowance behind a flag.\n",
-  "w1:p8": "◉ Needs you · atlas/api\n  Waiting on input · 8m 44s\n\n⏺ The invoice cache key ignores the timezone, so a\n  Sunday-evening request serves Saturday's totals.\n\n  Fix the key, or invalidate on tz change?\n",
-  "w1:p9": "  PASS  src/lib/ratelimit.test.ts\n  PASS  src/lib/invoice.test.ts\n  FAIL  src/components/InvoiceList.test.tsx\n\n  ● renders the summary › with no invoices\n    expected \"nothing due\" to be in the document\n",
-  "w2:p1": "◉ Needs you · harbor\n  Waiting on input · 12m 03s\n\n⏺ Backoff is exponential but unbounded -- a dead\n  webhook retries for 14 hours.\n\n  Cap at 30 minutes, or drop after 8 attempts?\n",
-  "w2:p2": "✓ Idle · harbor\n  Ready · last ran 21m ago\n\n  alembic upgrade head\n  INFO  [alembic.runtime.migration] Running upgrade\n        4f21a0 -> 9c1b7e, add dedupe index\n",
-  "w2:p3": "● Working · harbor\n  Capacity: 1/32 · 3m 07s\n\n> drain the exports we dropped last Tuesday\n\n⏺ Streaming 4,812 records in pages of 200 …\n  page 12/25 · 2,400 written · 0 errors\n",
-  "w2:p4": "harbor=# select count(*) from webhook_delivery\nharbor-#   where status = 'pending';\n count\n-------\n  1284\n(1 row)\n",
-  "w2:p5": "● Done · harbor\n  Finished · 22m 18s\n\n⏺ Dedupe now keys on (source, external_id) with a\n  partial unique index, so replays are free.\n\n  6 files changed. Migration 9c1b7e added.\n",
-  "w3:p1": "● Working · lumen\n  Capacity: 2/32 · 55s\n\n> the preview should tail, not snapshot\n\n⏺ Editing src/lumen/panel.py\n  Debouncing reads at 70ms and caching for 1.5s.\n",
-  "w3:p2": "◉ Needs you · lumen\n  Waiting on input · 4m 30s\n\n⏺ test_keys.py::test_paste_bracket fails only when\n  the decoder is fed one byte at a time.\n\n  Is a split paste marker worth supporting?\n",
-  "w3:p3": "$ lint src tests\nAll checks passed!\n\n$ python3 -m pytest -q\n84 passed in 1.09s\n",
-  "w3:p4": "● Working · lumen/docs\n  Capacity: 2/32 · 2m 41s\n\n> the keyboard table is missing the mouse row\n\n⏺ Editing docs/keyboard.md\n  Adding wheel, click-to-select and click-to-jump.\n"
- },
- "fallback_preview": "$ herdr status\n  3 workspaces · 18 tabs · 21 panes\n",
- "previews_after": [
-  {
-   "pane_id": "w1:p7",
-   "status": "blocked",
-   "text": "◉ Needs you · atlas\n  Waiting on input · 1m 58s\n\n⏺ A burst allowance needs a plan tier, and the\n  free tier has no ceiling today.\n\n  Cap the free tier, or leave it unlimited?\n"
-  }
- ]
+ }
 }

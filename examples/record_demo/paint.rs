@@ -53,7 +53,8 @@ const FONT_DIRS: [&str; 4] = [
     "/System/Library/Fonts",
     "/usr/share/fonts/truetype",
 ];
-const FONT_CANDIDATES: [(&str, &str); 5] = [
+const FONT_CANDIDATES: [(&str, &str); 6] = [
+    ("JetBrainsMonoNerdFontMono-Regular.ttf", "JetBrainsMonoNerdFontMono-Bold.ttf"),
     ("IosevkaTerm-Extended.ttf", "IosevkaTerm-ExtendedBold.ttf"),
     ("JetBrainsMono-Regular.ttf", "JetBrainsMono-Bold.ttf"),
     ("FiraCode-Regular.ttf", "FiraCode-Bold.ttf"),

@@ -1,6 +1,6 @@
 //! A fake Herdr on a Unix socket serving the busy session: one request per
-//! connection, as `tests/parity/herdr.rs` does, but with a preview per pane,
-//! a pid per pane, live status changes and a note of where the bar jumped.
+//! connection, as `tests/parity/herdr.rs` does, but with a pid per pane,
+//! live status changes and a note of where the bar jumped.
 
 use crate::pyjson::{self, Map, Value};
 use std::collections::BTreeMap;
@@ -12,8 +12,6 @@ use std::sync::{Arc, Mutex};
 
 pub struct State {
     pub data: Value,
-    pub previews: BTreeMap<String, String>,
-    pub fallback: String,
     pub pids: BTreeMap<String, i128>,
     /// The title of the row the bar jumped to, once it has.
     pub jumped: Option<String>,
@@ -60,9 +58,8 @@ impl Herdr {
         herdr
     }
 
-    /// Move one agent to another state, the way a live session would, and
-    /// give its pane the output that goes with it.
-    pub fn set_status(&self, pane_id: &str, status: &str, preview: Option<String>) {
+    /// Move one agent to another state, the way a live session would.
+    pub fn set_status(&self, pane_id: &str, status: &str) {
         let tab_id = pane_id.replace(":p", ":t");
         let mut state = self.state.lock().unwrap();
         if let Some(map) = state.data.as_dict_mut() {
@@ -78,9 +75,6 @@ impl Herdr {
                     }
                 }
             }
-        }
-        if let Some(text) = preview {
-            state.previews.insert(pane_id.to_string(), text);
         }
     }
 
@@ -148,14 +142,6 @@ fn answer(state: &mut State, method: &str, params: &Value) -> Value {
     let pane_id = params.get("pane_id").as_str().unwrap_or("").to_string();
     match method {
         "session.snapshot" => obj("snapshot", state.data.clone()),
-        "pane.read" => {
-            let text = state
-                .previews
-                .get(&pane_id)
-                .cloned()
-                .unwrap_or_else(|| state.fallback.clone());
-            obj("read", obj("text", Value::str(text)))
-        }
         "pane.process_info" => {
             let info = match state.pids.get(&pane_id) {
                 Some(pid) => obj("shell_pid", Value::Int(*pid)),

@@ -74,7 +74,8 @@ mod unix {
     const FPS: u32 = 20;
     const GIF_WIDTH: u32 = 1080;
     const GIF_FPS: u32 = 12;
-    const CONFIG: &str = r#"{"selection_background": "237", "agent_icons": "font", "colors": {"muted": "244"}, "auto_titles": false, "tab_status": false}"#;
+    const CONFIG: &str = r#"{"selection_background": "237", "agent_icons": "font", "icons": "nerd", "colors": {"muted": "244"}, "auto_titles": false, "tab_status": false, "launch_roots": ["~/workspace"]}"#;
+    const CONFIG_TREE: &str = r#"{"selection_background": "237", "agent_icons": "font", "icons": "nerd", "colors": {"muted": "244"}, "auto_titles": false, "tab_status": false, "launch_roots": ["~/workspace"], "layout": "tree"}"#;
 
     fn keycap(name: &str) -> &str {
         match name {
@@ -87,7 +88,6 @@ mod unix {
             "backspace" => "⌫",
             "delete" => "⌦",
             "ctrl+u" => "^U",
-            "ctrl+o" => "^O",
             "ctrl+r" => "^R",
             "ctrl+w" => "^W",
             "pgdn" => "⇟",
@@ -109,7 +109,7 @@ mod unix {
             "delete" => b"\x1b[3~",
             "esc" => b"\x1b",
             "ctrl+u" => b"\x15",
-            "ctrl+o" => b"\x0f",
+            "alt+s" => b"\x1bs",
             "ctrl+r" => b"\x12",
             "ctrl+w" => b"\x17",
             "pgup" => b"\x1b[5~",
@@ -160,6 +160,181 @@ mod unix {
         write(&bin.join("fc-match"), "#!/bin/sh\nexit 1\n", true);
     }
 
+    /// A `herdr` CLI that logs its arguments and answers `tab create` the way
+    /// the bar's resume expects, so the resume command can be read back.
+    fn fake_herdr(bin: &Path, log: &Path) {
+        let script = format!(
+            "#!/bin/sh\necho \"$@\" >> '{}'\ncase \"$2\" in create) echo '{{\"id\": \"cli\", \"result\": {{\"root_pane\": {{\"pane_id\": \"w9:p1\"}}}}}}' ;; esac\nexit 0\n",
+            log.display()
+        );
+        write(&bin.join("herdr"), &script, true);
+    }
+
+    /// What the bar asked the fake `herdr` to do for a resumed chat.
+    fn resume_outcome(log: &Path, home: &Path) -> Option<String> {
+        let text = std::fs::read_to_string(log).ok()?;
+        let home = home.to_str()?;
+        let command = text
+            .lines()
+            .rev()
+            .find_map(|line| line.strip_prefix("pane run "))?
+            .split_once(' ')?
+            .1;
+        let folder = text
+            .lines()
+            .find_map(|line| line.split_once(" create --cwd "))?
+            .1
+            .split(" --focus")
+            .next()?
+            .replace(home, "~");
+        Some(format!("resumed in {} · {}", folder, command))
+    }
+
+    /// Fake chats in each agent's own store, under the demo's HOME, in the
+    /// formats `src/history.rs` reads. The folders are real, empty ones, so
+    /// the resume has somewhere to open.
+    fn fake_chats(home: &Path) {
+        // (agent, id, folder, title, age in minutes)
+        let chats: [(&str, &str, &str, &str, u64); 10] = [
+            (
+                "claude",
+                "3f0c9a52-6d1e-4b7a-9c2d-5e8a1b7f4c01",
+                "harbor",
+                "Cap the webhook backoff at 30 minutes",
+                18,
+            ),
+            (
+                "codex",
+                "5a7d2e91-0c4b-4f68-8d13-2b9e6c1a7f02",
+                "harbor",
+                "Drain the export queue in pages of 200",
+                300,
+            ),
+            (
+                "copilot",
+                "8c1e4b6a-2f90-4d37-a5b8-7d3c0e9f1a03",
+                "harbor",
+                "Add a health check endpoint",
+                1500,
+            ),
+            (
+                "claude",
+                "b27f6d03-9a15-4c8e-b4d6-1e0a3c5f8b04",
+                "harbor",
+                "Explain the dedupe migration",
+                2900,
+            ),
+            (
+                "copilot",
+                "d94a1c7e-5b38-4e02-8f6a-0c2d7b4e9a05",
+                "atlas",
+                "Add a burst allowance to the rate limiter",
+                180,
+            ),
+            (
+                "claude",
+                "e61b8f24-3c7d-4a90-9e15-6a4f2d0c7b06",
+                "atlas",
+                "Rework the invoice empty state",
+                120,
+            ),
+            (
+                "codex",
+                "f08c3a5d-7e21-4b69-a3d4-9b1e6f2c8a07",
+                "lumen",
+                "Fix the flaky paste decoder test",
+                1700,
+            ),
+            (
+                "copilot",
+                "0a5e7c19-4d82-4f36-b1a7-3c9d0e6b2f08",
+                "lumen",
+                "Document the keyboard table",
+                5800,
+            ),
+            (
+                "agy",
+                "1b3d9f60-8a47-4c25-9e0b-7f2a5d4c1e09",
+                "atlas",
+                "Plan the search index rebuild",
+                540,
+            ),
+            (
+                "agy",
+                "2c4e0a71-9b58-4d36-8f1c-0a3b6e5d2f0a",
+                "harbor",
+                "Tidy the deploy notes",
+                8700,
+            ),
+        ];
+        let files = home.join("workspace");
+        for folder in ["atlas", "harbor", "lumen"] {
+            std::fs::create_dir_all(files.join(folder).join(".git")).unwrap();
+        }
+        let aged = |path: &Path, minutes: u64| {
+            let file = std::fs::File::options().write(true).open(path).unwrap();
+            file.set_modified(std::time::SystemTime::now() - Duration::from_secs(minutes * 60))
+                .unwrap();
+        };
+        let mut agy = Vec::new();
+        for (agent, id, folder, title, minutes) in chats {
+            let cwd = files.join(folder);
+            let cwd = cwd.to_str().unwrap();
+            match agent {
+                "copilot" => {
+                    let dir = home.join(".copilot/session-state").join(id);
+                    write(
+                        &dir.join("workspace.yaml"),
+                        &format!("id: {}\ncwd: {}\nname: {}\n", id, cwd, title),
+                        false,
+                    );
+                    let events = dir.join("events.jsonl");
+                    write(&events, "{\"type\": \"session.start\"}\n", false);
+                    aged(&events, minutes);
+                }
+                "claude" => {
+                    let path = home
+                        .join(".claude/projects")
+                        .join(folder)
+                        .join(format!("{}.jsonl", id));
+                    let line = format!(
+                        "{{\"type\": \"user\", \"sessionId\": \"{}\", \"cwd\": \"{}\", \"message\": {{\"content\": \"{}\"}}}}\n",
+                        id, cwd, title
+                    );
+                    write(&path, &line, false);
+                    aged(&path, minutes);
+                }
+                "codex" => {
+                    let path = home
+                        .join(".codex/sessions/2026/01/15")
+                        .join(format!("rollout-{}.jsonl", id));
+                    let lines = format!(
+                        "{{\"type\": \"session_meta\", \"payload\": {{\"id\": \"{}\", \"cwd\": \"{}\"}}}}\n{{\"type\": \"event_msg\", \"payload\": {{\"type\": \"user_message\", \"message\": \"{}\"}}}}\n",
+                        id, cwd, title
+                    );
+                    write(&path, &lines, false);
+                    aged(&path, minutes);
+                }
+                _ => agy.push(format!(
+                    "insert into conversation_summaries values ('{}', '{}', '[\"file://{}\"]', datetime('now', '-{} minutes') || '+00:00', '', 12);",
+                    id, title, cwd, minutes
+                )),
+            }
+        }
+        let dir = home.join(".gemini/antigravity-cli");
+        std::fs::create_dir_all(&dir).unwrap();
+        let sql = format!(
+            "create table conversation_summaries (conversation_id text, title text, workspace_uris text, last_modified_time text, parent_conversation_id text, step_count integer); {}",
+            agy.join(" ")
+        );
+        let status = Command::new("sqlite3")
+            .arg(dir.join("conversation_summaries.db"))
+            .arg(sql)
+            .status()
+            .expect("sqlite3 not found");
+        assert!(status.success(), "sqlite3 failed");
+    }
+
     fn binary() -> PathBuf {
         let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
         let status = Command::new(cargo)
@@ -194,7 +369,7 @@ mod unix {
         frames: Arc<Mutex<Vec<Frame>>>,
         herdr: Herdr,
         session: Option<Session>,
-        after: BTreeMap<(String, String), String>,
+        config: PathBuf,
     }
 
     impl Recorder {
@@ -239,106 +414,105 @@ mod unix {
             }
         }
 
+        /// Start over for the next opening of the bar: a new config, and the
+        /// last opening's outcome off the caption.
+        fn reopen(&mut self, config: &str) {
+            write(&self.config, config, false);
+            self.herdr.state.lock().unwrap().jumped = None;
+        }
+
         fn restatus(&self, pane_id: &str, status: &str) {
-            let preview = self
-                .after
-                .get(&(pane_id.to_string(), status.to_string()))
-                .cloned();
-            self.herdr.set_status(pane_id, status, preview);
+            self.herdr.set_status(pane_id, status);
         }
     }
 
-    /// The script: the old recorder's scenes, captions, keys and pauses.
-    fn perform(r: &mut Recorder, spawn: impl FnOnce() -> Session) {
+    /// The script, in two openings of the bar: the flat list, then the tree
+    /// layout, the launcher and the chat history.
+    fn perform(r: &mut Recorder, spawn: &dyn Fn() -> Session) {
         r.say("one chord, and the whole session is a list");
-        // New: the empty panel first, so the bar is seen opening.
         r.hold(0.4);
         r.session = Some(spawn());
-        r.hold(1.3);
+        r.hold(1.2);
 
-        r.say("automatic tab titles · the task once, plus its running time");
-        r.hold(1.9);
+        r.say("each tab shows its task and its running time");
+        r.hold(1.4);
 
-        r.say("Claude, Codex, Gemini, Pi, Grok and Kimi · one session");
-        r.hold(1.8);
+        r.say("Claude, Codex, Gemini, Pi, Grok and Kimi in one list");
+        r.hold(1.4);
 
-        r.say("needs-you first, then done · where you just were floats up");
-        r.hold(1.5);
-
-        r.say("↑↓ moves · the right column tails the pane you land on");
-        r.repeat("down", 4, 0.5);
+        r.say("↑↓ moves, and a long list scrolls");
+        r.repeat("down", 4, 0.35);
+        r.repeat("down", 7, 0.14);
         r.hold(0.7);
-
-        r.say("twenty-five rows, and it scrolls");
-        r.repeat("down", 7, 0.19);
-        r.hold(1.1);
 
         r.say("type a few letters · fuzzy, and it underlines what matched");
         r.key("ctrl+u", 0.2);
-        r.type_text("invo", 0.16);
-        r.hold(2.2);
-
-        r.say("search the task title and its project · both stay searchable");
-        r.key("ctrl+u", 0.22);
-        r.type_text("cache api", 0.15);
-        r.hold(2.2);
-
-        r.say("terms match independently · title, repo, branch, agent");
-        r.key("ctrl+u", 0.22);
-        r.type_text("back harbor", 0.15);
-        r.hold(2.0);
-
-        r.say("nothing matching says so, and tells you the way out");
-        r.key("ctrl+u", 0.22);
-        r.type_text("zzz", 0.15);
+        r.type_text("invo", 0.14);
         r.hold(1.6);
 
         r.say("! narrows to the agents waiting on you");
-        r.key("ctrl+u", 0.25);
+        r.key("ctrl+u", 0.22);
         r.type_text("!", 0.2);
-        r.hold(2.1);
+        r.hold(1.6);
 
-        r.say("% is the panes you named · ⏎ focuses that exact pane");
-        r.key("ctrl+u", 0.25);
-        r.type_text("%", 0.2);
-        r.hold(1.7);
-        r.repeat("down", 2, 0.6);
-        r.hold(0.9);
-
-        r.say("⇥ cycles the scopes · everything, agents, panes, shells, needs you");
-        r.key("ctrl+u", 0.25);
-        r.repeat("tab", 4, 1.1);
-        r.key("tab", 0.8);
-
-        r.say("^r renames the tab behind any row · enter saves, esc keeps");
-        r.key("ctrl+r", 0.7);
-        r.type_text("retry budget", 0.13);
-        r.hold(1.2);
-        r.key("enter", 0.8);
-        r.hold(1.2);
-
-        r.say("^o folds the preview away when you want the room");
-        r.key("ctrl+o", 1.7);
-        r.key("ctrl+o", 0.9);
-
-        r.say("and it keeps updating while it is open");
+        r.say("^r renames the tab behind a row");
+        r.key("ctrl+u", 0.22);
+        r.key("ctrl+r", 0.6);
+        r.type_text("retry cap", 0.11);
         r.hold(0.8);
-        r.restatus("w1:p7", "blocked");
-        r.hold(2.3);
+        r.key("enter", 0.6);
+        r.hold(0.8);
 
-        r.say("⌦ closes a tab · the footer asks first, esc calls it off");
+        r.say("it keeps updating while it is open");
+        r.hold(0.6);
+        r.restatus("w1:p7", "blocked");
+        r.hold(1.8);
+
+        r.say("⌦ closes a tab · the footer asks first");
         r.key("ctrl+u", 0.25);
         r.type_text("logs", 0.16);
-        r.hold(0.9);
-        r.key("delete", 1.7);
-        r.key("esc", 1.1);
+        r.hold(0.7);
+        r.key("delete", 1.4);
+        r.key("esc", 0.9);
 
-        r.say("⏎ jumps · tab focused, pane focused, popup gone");
+        r.say("⏎ jumps to the tab or pane");
         r.key("ctrl+u", 0.22);
         r.type_text("limit", 0.16);
-        r.hold(1.3);
+        r.hold(1.0);
         r.key("enter", 0.1);
+        r.hold(1.3);
+
+        // Second opening: the same session grouped by workspace.
+        r.session = None;
+        r.reopen(CONFIG_TREE);
+        r.say("\"layout\": \"tree\" groups the rows under their workspace");
+        r.session = Some(spawn());
+        r.hold(1.6);
+        r.repeat("down", 3, 0.4);
+        r.hold(0.4);
+
+        r.say("+ picks a folder to start an agent in");
+        r.type_text("+", 1.9);
+        r.key("esc", 0.7);
+
+        r.say(":h lists past chats from every agent");
+        r.key("ctrl+u", 0.2);
+        r.type_text(":h", 0.15);
         r.hold(2.0);
+
+        r.say("alt+s sorts by name or date");
+        r.key("alt+s", 1.4);
+        r.key("alt+s", 0.6);
+
+        r.say("agent:, in: and since: narrow the chats");
+        r.type_text("agent:codex in:harbor since:3d", 0.07);
+        r.hold(1.6);
+
+        r.say("⏎ resumes the chat in its own folder");
+        r.key("down", 0.6);
+        r.key("enter", 1.1);
+        r.key("enter", 0.1);
+        r.hold(2.2);
     }
 
     /// The screen model, the caption and the chip, frozen into one frame.
@@ -506,6 +680,9 @@ mod unix {
             pids.insert(pane_id, pid);
         }
         fake_tools(&bin, &etimes);
+        let log = tmp.join("herdr.log");
+        fake_herdr(&bin, &log);
+        fake_chats(&home);
         write(&config.join("config.json"), CONFIG, false);
         // Where the demo has "been" before the bar opened, most recent first.
         let recents: Vec<String> = session
@@ -527,51 +704,32 @@ mod unix {
             false,
         );
 
-        let previews: BTreeMap<String, String> = session
-            .get("previews")
-            .as_dict()
-            .unwrap()
-            .iter()
-            .map(|(k, v)| (k.clone(), v.as_str().unwrap().to_string()))
-            .collect();
-        let after: BTreeMap<(String, String), String> = session
-            .get("previews_after")
-            .list_or_empty()
-            .iter()
-            .map(|e| {
-                let s = |k: &str| e.get(k).as_str().unwrap().to_string();
-                ((s("pane_id"), s("status")), s("text"))
-            })
-            .collect();
         let socket = tmp.join("herdr.sock");
         let herdr = Herdr::start(
             &socket,
             State {
                 data: session.get("snapshot").clone(),
-                previews,
-                fallback: session
-                    .get("fallback_preview")
-                    .as_str()
-                    .unwrap_or("")
-                    .to_string(),
                 pids,
                 jumped: None,
             },
         );
 
         let s = |p: &Path| p.to_str().unwrap().to_string();
-        let mut command = Command::new(&binary);
-        command.env_clear().current_dir(&home).envs([
-            ("PATH", format!("{}:/usr/bin:/bin", s(&bin))),
-            ("HOME", s(&home)),
-            ("TERM", "xterm-256color".into()),
-            ("LANG", "C.UTF-8".into()),
-            ("LC_ALL", "C.UTF-8".into()),
-            ("HERDR_SOCKET_PATH", s(&socket)),
-            ("HERDR_PLUGIN_CONFIG_DIR", s(&config)),
-            ("HERDR_PLUGIN_STATE_DIR", s(&state_dir)),
-            ("HERDR_BIN_PATH", "/nonexistent/herdr".into()),
-        ]);
+        let command = || {
+            let mut command = Command::new(&binary);
+            command.env_clear().current_dir(&home).envs([
+                ("PATH", format!("{}:/usr/bin:/bin", s(&bin))),
+                ("HOME", s(&home)),
+                ("TERM", "xterm-256color".into()),
+                ("LANG", "C.UTF-8".into()),
+                ("LC_ALL", "C.UTF-8".into()),
+                ("HERDR_SOCKET_PATH", s(&socket)),
+                ("HERDR_PLUGIN_CONFIG_DIR", s(&config)),
+                ("HERDR_PLUGIN_STATE_DIR", s(&state_dir)),
+                ("HERDR_BIN_PATH", s(&bin.join("herdr"))),
+            ]);
+            command
+        };
 
         // -- the camera -------------------------------------------------------
         let screen = Arc::new(Mutex::new(Screen::new(COLS, ROWS)));
@@ -583,7 +741,9 @@ mod unix {
         let frames: Arc<Mutex<Vec<Frame>>> = Arc::new(Mutex::new(Vec::new()));
         let rolling = Arc::new(AtomicBool::new(true));
         let start = Instant::now();
+        let (log_path, home_path) = (log.clone(), home.clone());
         let camera = {
+            let (log, home) = (log.clone(), home.clone());
             let (screen, live, frames, rolling, state) = (
                 screen.clone(),
                 live.clone(),
@@ -604,7 +764,8 @@ mod unix {
                         .unwrap()
                         .jumped
                         .clone()
-                        .map(|t| format!("jumped to {}", t));
+                        .map(|t| format!("jumped to {}", t))
+                        .or_else(|| resume_outcome(&log, &home));
                     let frame = {
                         let screen = screen.lock().unwrap();
                         let live = live.lock().unwrap();
@@ -623,11 +784,11 @@ mod unix {
             frames: frames.clone(),
             herdr,
             session: None,
-            after,
+            config: config.join("config.json"),
         };
         let spawn_screen = screen.clone();
-        perform(&mut recorder, || {
-            Session::spawn(command, COLS as u16, ROWS as u16, spawn_screen)
+        perform(&mut recorder, &|| {
+            Session::spawn(command(), COLS as u16, ROWS as u16, spawn_screen.clone())
         });
         rolling.store(false, Ordering::SeqCst);
         camera.join().unwrap();
@@ -636,8 +797,8 @@ mod unix {
             .as_ref()
             .map(|s| s.closed.load(Ordering::SeqCst))
             .unwrap_or(false);
-        if recorder.herdr.state.lock().unwrap().jumped.is_none() || !exited {
-            eprintln!("warning: the script ended without the bar jumping and exiting");
+        if resume_outcome(&log_path, &home_path).is_none() || !exited {
+            eprintln!("warning: the script ended without the bar resuming a chat and exiting");
         }
         drop(recorder.session.take());
         recorder.herdr.close();
