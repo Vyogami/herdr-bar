@@ -110,6 +110,7 @@ pub fn snapshot() -> Value {
 }
 
 /// `tests/fixtures.py`'s `PANE_AGES`: pane id -> seconds.
+#[cfg(unix)]
 pub fn pane_ages() -> Value {
     fixtures().get("pane_ages").clone()
 }
